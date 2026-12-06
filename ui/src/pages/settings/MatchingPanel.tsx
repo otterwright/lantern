@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
 import { FileUp } from 'lucide-react';
-import { api, type ResumeSettings, type EmbeddingSettings, type Calibration, type TasteStats } from '@/lib/api';
-import { Button, Textarea, Switch, useToast } from '@/components/ui';
+import { api, type ResumeSettings, type EmbeddingSettings, type Calibration, type TasteStats, type AiModeSettings } from '@/lib/api';
+import { Button, Textarea, Switch, Segmented, useToast } from '@/components/ui';
 import { Group, SettingRow, RowLoading, errText } from './parts';
 
 export function MatchingPanel() {
   return (
     <>
+      <Group title="AI" desc="Claude reads plain-English searches and scores each match. Without it, search with keywords and Lantern ranks matches on this machine.">
+        <AiModeSetting />
+      </Group>
       <Group title="Resume" desc="Grade every match against your background as well as your search.">
         <ResumeSetting />
       </Group>
@@ -15,6 +18,44 @@ export function MatchingPanel() {
         <TasteSetting />
       </Group>
     </>
+  );
+}
+
+function AiModeSetting() {
+  const toast = useToast();
+  const [state, setState] = useState<{ settings: AiModeSettings; available: boolean } | null>(null);
+
+  useEffect(() => {
+    api.aiMode.get().then(setState).catch(e => console.error('ai mode failed', e));
+  }, []);
+
+  const save = async (mode: AiModeSettings['mode']) => {
+    if (!state) return;
+    try {
+      const res = await api.aiMode.save({ mode });
+      setState({ ...state, settings: res.settings });
+    } catch (e) {
+      toast(`Could not save: ${errText(e)}`, 'error');
+    }
+  };
+
+  const desc = state === null ? undefined
+    : state.available ? 'Claude Code is installed. Auto uses it.'
+    : 'Claude Code was not found, so Auto searches with keywords. Install it from claude.com/claude-code to use AI.';
+
+  return (
+    <SettingRow
+      title="Use Claude"
+      desc={desc}
+      control={state && (
+        <Segmented
+          label="Use Claude"
+          value={state.settings.mode}
+          onChange={save}
+          items={[{ value: 'auto', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+        />
+      )}
+    />
   );
 }
 
@@ -124,7 +165,7 @@ function SemanticSetting() {
   return (
     <SettingRow
       title="Semantic ranking"
-      desc="A small on-device model orders each search's survivors so the best matches are graded first, and powers “reads like this”. About 25MB, downloaded once; off skips the download entirely."
+      desc="A small on-device model orders each search's survivors so the best matches are graded first, and powers “reads like this”. About 23MB, downloaded once; off skips the download entirely."
       control={saved && <Switch checked={saved.enabled} busy={busy} onChange={toggle} label="Semantic ranking" />}
     />
   );

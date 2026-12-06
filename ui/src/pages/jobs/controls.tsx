@@ -32,6 +32,11 @@ const BOARD_SOURCES: SourceOption[] = [
   { value: 'breezy', label: 'Breezy HR' },
   { value: 'rippling', label: 'Rippling' },
   { value: 'teamtailor', label: 'Teamtailor' },
+  { value: 'gem', label: 'Gem' },
+  { value: 'pinpoint', label: 'Pinpoint' },
+  { value: 'manatal', label: 'Manatal' },
+  { value: 'homerun', label: 'Homerun' },
+  { value: 'oracle', label: 'Oracle Recruiting' },
 ];
 const AGGREGATOR_SOURCES: SourceOption[] = [
   { value: 'linkedin', label: 'LinkedIn' },

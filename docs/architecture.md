@@ -197,7 +197,7 @@ successful fetch). A board that only answers keyword searches (Workable's oversi
 accounts) is skipped quietly for a day. The tick logs one summary line plus one line per
 failure class. Settings: "Keep boards fresh in background" (settings KV `board_refresh`,
 default on) with live status from `GET /api/settings/board-refresh`. Because it re-fetches
-every enabled board once per cache window, turning on all ~15.5k discovered boards means
+every enabled board once per cache window, turning on all ~27k discovered boards means
 re-downloading them every TTL (6h by default): raise the TTL to cut the traffic.
 
 A refresh that detects a real edit to a posting clears its L2 verdict and embedding, the

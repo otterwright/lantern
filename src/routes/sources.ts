@@ -6,6 +6,8 @@ import { zodErrorBody } from '../server/errors';
 import { isSeededSource } from '../config/seeds';
 import { seedDiscoveredSources } from '../runner/discovered-seed';
 import { cancelBoardRefresh } from '../runner/refresh-control';
+import { assertGemSlug } from '../sources/gem';
+import { assertOracleSite, resolveOracleHost } from '../sources/oracle';
 
 export const sources = new Hono();
 
@@ -35,6 +37,11 @@ const SOURCE_TYPES = [
   'breezy',
   'rippling',
   'teamtailor',
+  'gem',
+  'pinpoint',
+  'manatal',
+  'homerun',
+  'oracle',
 ] as const;
 
 const SLUG_LABELS: Record<(typeof SOURCE_TYPES)[number], string> = {
@@ -47,6 +54,11 @@ const SLUG_LABELS: Record<(typeof SOURCE_TYPES)[number], string> = {
   personio: 'Personio tenant slug',
   bamboohr: 'BambooHR subdomain slug',
   workday: 'Workday tenant slug',
+  gem: 'Gem job board slug',
+  pinpoint: 'Pinpoint subdomain slug',
+  manatal: 'Manatal career page slug',
+  homerun: 'Homerun company slug',
+  oracle: 'Oracle Recruiting Cloud host prefix',
   remoteok: 'RemoteOK identifier',
   arbeitnow: 'Arbeitnow identifier',
   himalayas: 'Himalayas identifier',
@@ -91,7 +103,11 @@ function validateIdentifier(type: (typeof SOURCE_TYPES)[number], identifier: str
   // value is fine. CreateSourceSchema already enforces min length.
   if (AGGREGATOR_TYPES.has(type)) return null;
   try {
-    assertValidSlug(identifier, SLUG_LABELS[type]);
+    // Gem slugs may start with '-' and Oracle identifiers are host prefixes, so both
+    // use their adapter's own (equally path-safe) check.
+    if (type === 'gem') assertGemSlug(identifier);
+    else if (type === 'oracle') resolveOracleHost(identifier);
+    else assertValidSlug(identifier, SLUG_LABELS[type]);
     return null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
@@ -186,6 +202,14 @@ sources.post('/', async c => {
     }
     if (!hasHost && !hasDc) {
       return c.json({ error: 'Workday source requires config_json.dc (e.g. "wd5") or config_json.host' }, 400);
+    }
+  }
+
+  if (type === 'oracle') {
+    try {
+      assertOracleSite(config_json?.['site']);
+    } catch {
+      return c.json({ error: 'Oracle source requires config_json.site (the site number, e.g. "CX_1")' }, 400);
     }
   }
 

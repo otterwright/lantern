@@ -99,7 +99,7 @@ paths:
   taste into the verdict prompt (it would shift scores, not just order).
 - **L2 cost.** `runL2Pass` grades jobs in **batches of `L2_BATCH_SIZE` (20)** per
   `claude` call to amortize the ~15K uncacheable cold-start tokens each subprocess
-  re-sends. Batches are **sequential**; each call uses `BatchVerdictShape`
+  re-sends. Batches run in waves of `L2_CONCURRENCY` (3), handled in batch order; each call uses `BatchVerdictShape`
   (`{verdicts:[{job_id,...}]}`) and maps results back by `job_id` (an id missing
   from a successful response is a per-job error, not an abort). Fatal-abort +
   consecutive-failure guards operate per-batch. Don't revert to per-job L2 calls.

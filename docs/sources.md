@@ -133,6 +133,11 @@ Per-company boards (each needs a slug in [`seed-sources.yml`](../src/config/seed
 | `rippling` | Rippling ATS | ✓ yearly ranges | per-job detail via `enrich` (L1 survivors only) |
 | `teamtailor` | Teamtailor | — | ✓ (RSS; `{slug}.teamtailor.com` hosts only) |
 | `workday` | Workday | — | per-job cxs detail via `enrich` (composite tenant + site; `total` only on page 0) |
+| `gem` | Gem | — | ✓ (slugs may start with `-`) |
+| `pinpoint` | Pinpoint | ✓ when the posting shows it | ✓ (`{slug}.pinpointhq.com/postings.json`) |
+| `manatal` | Manatal | — | ✓ (paged 10 at a time, 300-job cap) |
+| `homerun` | Homerun | ✓ euro/pound yearly ranges | ✓ (Atom feed `feed.homerun.co/{slug}`, the `{slug}.homerun.co` subdomain) |
+| `oracle` | Oracle Recruiting Cloud | — | per-job detail via `enrich` (identifier = host prefix such as `eeho.fa.us2`, `config.site` such as `CX_1`) |
 
 Keyword aggregators:
 
@@ -177,15 +182,15 @@ or is a seeded default (which would just be re-added on the next scan).
 ## Discovered boards
 
 Beyond the curated seed list, Lantern ships a second, machine-generated list of
-about 15,500 per-company boards in
+about 27,000 per-company boards in
 [`discovered-sources.json`](../src/config/discovered-sources.json). They are
 **off by default**: they seed as disabled rows (`sources.origin = 'discovered'`),
 stay out of the Settings roster, and turn on and off together with the
 "Include discovered boards" switch in Settings (`PUT /api/sources/discovered`).
 Turning them on starts the **background refresher** (Settings, "Keep boards fresh in
 background", on by default), which warms them 3 at a time with per-host pacing. The
-first full pass over all of them takes one to three hours (about 100 minutes in a
-live test), and a search that starts sooner fetches whatever is not warm yet. Boards
+first full pass over all of them takes hours (about 100 minutes for the earlier
+15,500-board list in a live test), and a search that starts sooner fetches whatever is not warm yet. Boards
 fetched within the **board cache** window (Settings, default 6 hours) are re-checked
 from their stored jobs instead of fetched again, and the refresher keeps them inside
 that window between searches. The switch
@@ -196,7 +201,7 @@ search. The rest stay ungraded ("N more not yet graded" on the Jobs page and in 
 final progress message) and an identical re-search grades the next batch.
 
 Pacing makes a cold start slow on purpose: Workable allows one request every 1.5s,
-so its 2,400 or so boards alone take about an hour to warm (the refresher does it in
+so its 2,900 or so boards alone take over an hour to warm (the refresher does it in
 the background, and boards not yet warm are fetched by a search at the same pace).
 
 Seeding follows the same rules as the curated list, minus the retire sync: rows
@@ -216,24 +221,28 @@ each resumable from checkpoints in `.discovery-cache/` (gitignored):
 
 1. **Discover.** Lists tenant URLs in [Common Crawl](https://commoncrawl.org)'s
    URL index for each ATS host (`boards.greenhouse.io`, `jobs.ashbyhq.com`,
-   `{slug}.recruitee.com`, ...) across the latest crawls (`--crawls`, default 2, re-listed on every run so a newer crawl is picked up), and extracts the
+   `{slug}.recruitee.com`, `{tenant}.wd{N}.myworkdayjobs.com`, ...) across the latest crawls (`--crawls`, default 2, re-listed on every run so a newer crawl is picked up), and extracts the
    tenant slug with strict per-host patterns (exact host, one DNS label for
    subdomain styles, locale segments skipped, reserved names such as `www`/`api`
    and file-like segments dropped, `assertValidSlug` on every slug). Candidates
-   already in the seed list are dropped. The default `--cdx-source bulk` reads the
+   already in the seed list are dropped. Workday and Oracle boards also need a
+   career-site name, read from the same URL (`/{locale?}/{site}` on Workday,
+   `/hcmUI/CandidateExperience/{lang}/sites/{site}` on Oracle) and written as the
+   entry's `config`; a tenant crawled under several sites keeps its most-crawled one. The default `--cdx-source bulk` reads the
    index from `data.commoncrawl.org` (one cached `cluster.idx` per crawl plus one
    ranged GET per ~3,000 records). `--cdx-source index` uses the public CDX server
    instead, which sheds load and has refused every connection for days at a time.
 2. **Verify.** Every candidate is fetched live through its real source adapter
    (so "verified" means the scan code itself yielded at least one valid job),
    with at most 8 requests in flight overall and 4 per provider, plus a small
-   delay. Boards that return no open jobs, a 4xx, a redirect to a custom domain,
+   delay. A probe stops at the first valid job, so paged boards (Workday, Oracle,
+   Manatal) and BambooHR's per-job detail cost a request or two. Boards that return no open jobs, a 4xx, a redirect to a custom domain,
    or a body past the size cap are dropped. Timeouts and 429/5xx are retried on
    the next run (`--per-type 1 --probe-delay-ms 700` for providers that rate
    limit, which Workable does). Results older than `--reverify-days` (default 30)
    are probed again, and a transient error never replaces an earlier real result.
 3. **Write.** Verified boards, sorted by type and slug so regenerations diff
-   cleanly, three fields per board (job counts and verification dates stay in the
+   cleanly, three fields per board plus `config` for Workday and Oracle (job counts and verification dates stay in the
    cache, since they would change every line on every run). The `generated` header
    records the crawl ids, the date and per-type candidate and verified counts.
    Only tenants the current extraction rules still produce are written.
@@ -245,9 +254,14 @@ Useful flags: `--types ashby,lever`, `--crawls 2`, `--cap-per-type N`,
 `--rediscover` (drop a type's cached slugs and page progress, needed after an
 extraction-rule change), `--skip-cdx`, `--skip-verify`, `--write-only`.
 
-Current list: crawls `CC-MAIN-2026-39` and `CC-MAIN-2026-34`, about 22,800
-candidates after seed dedupe, 15,505 verified. Lever is sparse (22) because
-`jobs.lever.co` is mostly absent from Common Crawl.
+Current list (6 Dec 2026): crawls `CC-MAIN-2026-47`, `-43`, `-39` and `-34`, about
+46,700 candidates after seed dedupe, 27,052 verified. The two newest crawls alone
+captured far fewer board pages (Breezy fell from about 2,070 candidates to 94), so
+`--crawls 4` keeps boards the older crawls found. Lever is sparse (207) because
+`jobs.lever.co` is mostly absent from Common Crawl. Workday is partial (160): its
+API rate-limits this kind of sweep across all tenants, even at `--per-type 1
+--probe-delay-ms 3000`, so about 2,400 tenants are still unverified. Rerun
+`--types workday` on another day to retry them.
 
 ## Adding a board or a type
 

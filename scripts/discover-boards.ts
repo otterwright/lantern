@@ -33,15 +33,24 @@ import { PersonioAdapter } from '../src/sources/personio';
 import { BreezyAdapter } from '../src/sources/breezy';
 import { TeamtailorAdapter } from '../src/sources/teamtailor';
 import { RipplingAdapter } from '../src/sources/rippling';
+import { GemAdapter } from '../src/sources/gem';
+import { PinpointAdapter } from '../src/sources/pinpoint';
+import { ManatalAdapter } from '../src/sources/manatal';
+import { HomerunAdapter } from '../src/sources/homerun';
+import { BambooHrAdapter } from '../src/sources/bamboohr';
+import { WorkdayAdapter } from '../src/sources/workday';
+import { OracleAdapter } from '../src/sources/oracle';
 import {
   CDX_QUERIES,
   addUrl,
   buildCandidates,
   bulkSource,
   indexServerSource,
+  fallbackName,
   prettifySlug,
   renderDiscoveredFile,
   seedKey,
+  splitSlug,
   verifyCandidates,
   workableCompanyName,
   type Candidate,
@@ -65,6 +74,13 @@ const ADAPTERS: Record<DiscoverableType, SourceAdapter> = {
   breezy: new BreezyAdapter(),
   teamtailor: new TeamtailorAdapter(),
   rippling: new RipplingAdapter(),
+  gem: new GemAdapter(),
+  pinpoint: new PinpointAdapter(),
+  manatal: new ManatalAdapter(),
+  homerun: new HomerunAdapter(),
+  bamboohr: new BambooHrAdapter(),
+  workday: new WorkdayAdapter(),
+  oracle: new OracleAdapter(),
 };
 
 const ROOT = join(import.meta.dirname, '..');
@@ -94,6 +110,7 @@ interface State {
 interface VerifiedRecord {
   type: DiscoverableType;
   identifier: string;
+  config?: Record<string, string>;
   status: ProbeResult['status'];
   jobs: number;
   name?: string;
@@ -312,10 +329,10 @@ async function discover(args: Args, state: State): Promise<void> {
   saveState(state);
 }
 
-function probeContext(identifier: string): SourceContext {
+function probeContext(c: Candidate): SourceContext {
   return {
     sourceId: 0,
-    config: { identifier, display_name: prettifySlug(identifier) },
+    config: { ...c.config, identifier: c.identifier, display_name: prettifySlug(c.identifier) },
     // Big Workable accounts only answer a keyword search.
     keywords: ['engineer'],
     emitProgress: () => {},
@@ -351,8 +368,13 @@ async function fetchName(c: Candidate): Promise<string | undefined> {
 async function probe(c: Candidate): Promise<ProbeResult> {
   let jobs = 0;
   try {
-    for await (const job of ADAPTERS[c.type].fetch(probeContext(c.identifier))) {
-      if (JobShape.safeParse(job).success) jobs++;
+    for await (const job of ADAPTERS[c.type].fetch(probeContext(c))) {
+      // One valid job proves the board. Stopping here keeps paged (Workday, Oracle, Manatal)
+      // and per-job-detail (BambooHR) adapters to a request or two, so `jobs` is at most 1.
+      if (JobShape.safeParse(job).success) {
+        jobs = 1;
+        break;
+      }
     }
   } catch (err) {
     // Any non-429 4xx is the board refusing us for good (404/410 gone, 401/403 private).
@@ -360,7 +382,9 @@ async function probe(c: Candidate): Promise<ProbeResult> {
       return { status: 'gone', jobs: 0 };
     }
     const message = err instanceof Error ? err.message : String(err);
-    if (err instanceof ResponseTooLargeError || message.includes('UnexpectedRedirect')) {
+    // Node's fetch reports a refused redirect as "fetch failed" with the reason in `cause`.
+    const cause = err instanceof Error ? String((err.cause as Error | undefined)?.message ?? '') : '';
+    if (err instanceof ResponseTooLargeError || /unexpected ?redirect/i.test(`${message} ${cause}`)) {
       return { status: 'unusable', jobs: 0, error: message };
     }
     return { status: 'error', jobs: 0, error: message };
@@ -400,6 +424,7 @@ async function verify(args: Args, state: State): Promise<void> {
       const rec: VerifiedRecord = {
         type: c.type,
         identifier: c.identifier,
+        ...(c.config ? { config: c.config } : {}),
         status: r.status,
         jobs: r.jobs,
         name: r.name,
@@ -436,15 +461,20 @@ function write(state: State): void {
   const seeded = loadSeedKeys();
   const boards: VerifiedBoard[] = [];
   const verifiedCount: Record<string, number> = {};
+  // Only tenants the current extraction rules still produce: a rule fix (say, a new
+  // locale pattern) must drop results recorded under the old, wrong slug.
+  const current = new Set<string>();
+  for (const [type, counts] of Object.entries(state.slugs) as [DiscoverableType, SlugCounts][]) {
+    for (const key of Object.keys(counts)) current.add(seedKey(type, splitSlug(type, key).identifier));
+  }
   for (const rec of loadVerified().values()) {
-    // Only tenants the current extraction rules still produce: a rule fix (say, a new
-    // locale pattern) must drop results recorded under the old, wrong slug.
-    const current = state.slugs[rec.type]?.[rec.identifier.toLowerCase()] !== undefined;
-    if (rec.status !== 'ok' || !current || seeded.has(seedKey(rec.type, rec.identifier))) continue;
+    const key = seedKey(rec.type, rec.identifier);
+    if (rec.status !== 'ok' || !current.has(key) || seeded.has(key)) continue;
     boards.push({
       type: rec.type,
       identifier: rec.identifier,
-      display_name: rec.name ?? prettifySlug(rec.identifier),
+      ...(rec.config ? { config: rec.config } : {}),
+      display_name: rec.name ?? fallbackName(rec.type, rec.identifier),
       jobs: rec.jobs,
       verified_at: rec.at,
     });

@@ -75,7 +75,7 @@ export function deserializeVector(buf: Uint8Array | null | undefined): Float32Ar
 }
 
 // Lazy, single-flight model load. The first caller triggers the import + model
-// fetch (~25MB, one-time, cached to models/); concurrent callers await the same
+// fetch (~23MB, one-time, cached to models/); concurrent callers await the same
 // promise. Typed loosely — transformers' types aren't worth importing eagerly.
 type Extractor = (texts: string[], opts: Record<string, unknown>) => Promise<{ data: Float32Array; dims: number[] }>;
 let extractorPromise: Promise<Extractor> | null = null;

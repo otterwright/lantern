@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { db } from '../db/client';
 import { llm } from '../llm';
+import { aiEnabled } from './ai-mode';
 
 export const health = new Hono();
 
@@ -21,8 +22,11 @@ health.get('/', async c => {
   }
 
   // LLM provider check — delegated to the active provider so health reflects
-  // whichever backend the user has selected in Settings.
-  try {
+  // whichever backend the user has selected in Settings. With AI off (by choice, or
+  // auto with no CLI) a missing Claude is how the app is meant to run, not a failure.
+  if (!(await aiEnabled())) {
+    checks.llm = { ok: true, detail: 'AI off: keyword search, ranked on this machine' };
+  } else try {
     const result = await llm.healthcheck({ deep });
     checks.llm = {
       ok: result.ok,

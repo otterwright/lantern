@@ -15,6 +15,8 @@ import type { L2JobRow } from './scan';
 /** Test seam so tests need not load the ONNX model. Production passes nothing. */
 export interface PrerankOptions {
   embedQuery?: (text: string) => Promise<Float32Array | undefined>;
+  /** Filled with each ranked job's score (cosine + taste delta) when given. */
+  scores?: Map<number, number>;
 }
 
 const embedOne = async (text: string) => (await embedTexts([text]))[0];
@@ -46,7 +48,7 @@ export async function prerankSurvivors(
 
     // Stable sort by descending cosine (+ taste delta); a job with no vector
     // (shouldn't happen after the fill above) sinks to the bottom rather than throwing.
-    const scores = new Map<number, number>();
+    const scores = opts.scores ?? new Map<number, number>();
     for (const j of jobs) {
       const v = vecById.get(j.id);
       scores.set(j.id, v ? cosineSim(queryVec, v) + (adjust.get(j.id) ?? 0) : -Infinity);

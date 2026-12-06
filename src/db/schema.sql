@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS sources (
     'remoteok', 'arbeitnow', 'himalayas', 'linkedin', 'google_jobs', 'jobicy',
     'themuse', 'smartrecruiters_search', 'workingnomads', 'weworkremotely', 'remotive',
     'jobtech', 'hn_hiring',
-    'breezy', 'rippling', 'teamtailor'
+    'breezy', 'rippling', 'teamtailor',
+    'gem', 'pinpoint', 'manatal', 'homerun', 'oracle'
   )),
   identifier      TEXT NOT NULL,
   display_name    TEXT NOT NULL,
@@ -77,6 +78,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   -- by runL2Pass alongside l2_verdict_json. l2_fit is 0 or 1.
   l2_score             REAL,
   l2_fit               INTEGER,
+  -- local rank when AI is off: query similarity plus learned taste, written by
+  -- runLocalRankPass for the run's L1 survivors. NULL when AI graded the run.
+  rank_score           REAL,
   -- the run that most recently surfaced this job. Jobs are scoped to the latest
   -- search via this column (see runScan upsertJob).
   last_run_id          INTEGER,

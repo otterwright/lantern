@@ -13,7 +13,7 @@ flowchart TD
     RESCUE -->|close enough, capped| SURV
     SURV --> GHOST["Legitimacy + semantic dedup<br/>(deterministic)"]
     GHOST --> PRE["L1.5 pre-ranker<br/>order best-first"]
-    PRE --> L2["L2 verdict · Claude Code<br/>batched, sequential"]
+    PRE --> L2["L2 verdict · Claude Code<br/>batched, 3 at a time"]
     L2 --> RANK["Ranked by l2_score DESC<br/>+ bounded taste delta"]
 ```
 
@@ -251,8 +251,8 @@ Two properties keep L2 affordable and honest:
 
 - **Batched, not per-job.** Each Claude Code invocation re-pays a large fixed
   cost (system prompt, JSON schema, CLI scaffolding) that cannot be cached across
-  processes. Grading 20 jobs per call amortizes that overhead. Batches run
-  sequentially. Every job is still graded independently on its own
+  processes. Grading 20 jobs per call amortizes that overhead. Batches run three
+  at a time (same tokens, about a third of the wait), handled in order. Every job is still graded independently on its own
   title/company/description.
 - **Incremental and resumable.** L2 scores only survivors whose verdict is still
   NULL, scoped to the current run. If a run is interrupted (a provider limit, for
@@ -274,7 +274,7 @@ hundreds of jobs.
 
 Results are scoped to the current search through `last_run_id`. Within a view the
 order is: L2-scored jobs first, fits before non-fits, then `l2_score` descending,
-then L1 survivors, then recency. The pre-ranker (L1.5) does not change this final
+then L1 survivors (by `rank_score` when AI was off), then recency. The pre-ranker (L1.5) does not change this final
 order. It changes the order L2 *scores* jobs in, so the best matches surface
 earliest while the pass is still running. Deduplicated reposts and jobs that failed
 L1 are hidden from the default view.
@@ -284,3 +284,9 @@ blended with a small learned-taste delta of at most +/-0.1 (see
 [intelligence.md](intelligence.md#6-learned-taste)). It reorders near-ties only: a
 gap of more than 0.2 is never reversed, and the fit tier means a non-fit cannot pass a
 fit. It never touches L1 or L2 pass/fail. Hidden jobs stay in the list, dimmed.
+
+**AI off.** With AI off (Settings → Matching → Use Claude: Off, or Auto with no
+`claude` CLI) a search comes from the Keywords form (`core/keywords.ts`), there is no
+L2, and `runLocalRankPass` writes the pre-ranker's score (query similarity plus the
+taste delta) to `rank_score` for the run's L1 survivors. Those survivors are the
+matches; with embeddings off they keep recency order.

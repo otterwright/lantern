@@ -107,3 +107,18 @@ test('a case-variant seed entry adopts the discovered row and does not add a sec
   ).all();
   expect(rows).toEqual([{ identifier: 'Case-Co', enabled: 1, origin: null }]);
 });
+
+test('a discovered entry with config seeds its config_json', () => {
+  writeFileSync(
+    DISCOVERED_PATH,
+    JSON.stringify({
+      generated: {},
+      sources: [{ type: 'workday', identifier: 'acme', display_name: 'Acme', config: { dc: 'wd5', site: 'External' } }],
+    }),
+  );
+  scan.seedSources();
+  const stored = memDb
+    .query<{ config_json: string | null }, []>("SELECT config_json FROM sources WHERE type = 'workday' AND identifier = 'acme'")
+    .get();
+  expect(JSON.parse(stored!.config_json!)).toEqual({ dc: 'wd5', site: 'External' });
+});

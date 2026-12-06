@@ -143,6 +143,11 @@ export type SourceType =
   | 'personio'
   | 'bamboohr'
   | 'workday'
+  | 'gem'
+  | 'pinpoint'
+  | 'manatal'
+  | 'homerun'
+  | 'oracle'
   | 'remoteok'
   | 'arbeitnow'
   | 'himalayas'
@@ -214,6 +219,23 @@ export interface InterpretedCriteria {
 
 // Format a salary amount in its native currency. Falls back to a "CODE amount"
 // string for codes Intl doesn't recognize. Null currency renders as USD.
+/** The Keywords form: the user's own search terms, sent without an LLM in between. */
+export interface SearchKeywords {
+  roles: string[];
+  exclude: string[];
+  locations: string[];
+  remote: 'any' | 'include' | 'only';
+  salary_min: number | null;
+  salary_currency: string;
+  seniority: ('junior' | 'mid' | 'senior' | 'staff' | 'principal')[];
+  exclude_companies: string[];
+}
+
+/** auto = searches use Claude when the claude CLI is installed. */
+export interface AiModeSettings {
+  mode: 'auto' | 'on' | 'off';
+}
+
 export function formatMoney(amount: number, currency?: string | null): string {
   const code = (currency ?? 'USD').toUpperCase();
   try {
@@ -254,7 +276,7 @@ export interface ResumeSettings {
 }
 
 // Local semantic pre-ranker toggle. When on, an on-device embedding model
-// (~25MB, downloaded once) orders L1 survivors so the best matches are scored
+// (~23MB, downloaded once) orders L1 survivors so the best matches are scored
 // first. Off skips the model entirely.
 export interface EmbeddingSettings {
   enabled: boolean;
@@ -375,12 +397,12 @@ export const api = {
   runs: {
     list: (limit = 20) => request<{ runs: Run[] }>(`/runs?limit=${limit}`),
     get: (id: number) => request<Run>(`/runs/${id}`),
-    // A natural-language query drives the search; the backend interprets it into
-    // criteria via Claude before scanning. Omitted = plain re-scan of current criteria.
-    startScan: (query?: string) =>
+    // A natural-language query is interpreted into criteria via Claude; keywords from the
+    // form become the criteria directly. Neither = plain re-scan of current criteria.
+    startScan: (search?: string | { keywords: SearchKeywords }) =>
       request<{ ok: boolean; msg: string; criteria: InterpretedCriteria | null; runId: number }>('/runs/scan', {
         method: 'POST',
-        body: JSON.stringify(query ? { query } : {}),
+        body: JSON.stringify(typeof search === 'string' ? (search ? { query: search } : {}) : search ?? {}),
       }),
     recentQueries: () => request<{ queries: string[] }>('/runs/recent-queries'),
   },
@@ -428,6 +450,15 @@ export const api = {
       if (!res.ok) throw new ApiError(res.status, body.error ?? res.statusText);
       return body as { text: string };
     },
+  },
+
+  aiMode: {
+    get: () => request<{ settings: AiModeSettings; available: boolean; enabled: boolean }>('/settings/ai-mode'),
+    save: (settings: AiModeSettings) =>
+      request<{ ok: boolean; settings: AiModeSettings }>('/settings/ai-mode', {
+        method: 'PUT',
+        body: JSON.stringify(settings),
+      }),
   },
 
   embeddings: {

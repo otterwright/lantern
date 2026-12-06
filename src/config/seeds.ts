@@ -26,19 +26,22 @@ export function isSeededSource(type: string, identifier: string): boolean {
   return (raw.sources ?? []).some(s => seedKey(s.type, s.identifier) === seedKey(type, identifier));
 }
 
-/** Per-company board types the discovery script can find (Workday and BambooHR
- *  need more than a slug, so they are never discovered). */
+/** Per-company board types the discovery script can find. Workday and Oracle
+ *  entries also carry their career-site config. */
 export const DISCOVERABLE_TYPES = [
   'greenhouse', 'ashby', 'lever', 'workable', 'smartrecruiters',
   'recruitee', 'personio', 'breezy', 'teamtailor', 'rippling',
+  'gem', 'pinpoint', 'manatal', 'homerun', 'bamboohr', 'workday', 'oracle',
 ] as const;
 
 export type DiscoverableType = (typeof DISCOVERABLE_TYPES)[number];
 
 const DiscoveredEntrySchema = z.object({
   type: z.enum(DISCOVERABLE_TYPES),
-  identifier: z.string().refine(s => /^[a-z0-9][a-z0-9.\-]{0,63}$/i.test(s) && !s.includes('..')),
+  // Gem slugs may start with '-'. Neither pattern lets a value leave its URL path segment or host label.
+  identifier: z.string().refine(s => /^[a-z0-9-][a-z0-9.\-_]{0,63}$/i.test(s) && !s.includes('..')),
   display_name: z.string().min(1).max(200),
+  config: z.record(z.string(), z.string().max(100)).optional(),
 });
 
 export type DiscoveredSource = z.infer<typeof DiscoveredEntrySchema>;

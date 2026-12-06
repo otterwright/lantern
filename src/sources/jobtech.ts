@@ -128,10 +128,11 @@ export class JobTechAdapter implements SourceAdapter {
     let attempts = 0;
     let failures = 0;
 
-    for (const keyword of keywords) {
+    // One keyword's pages in order, one Job[] per page, with the polite delay between its own requests.
+    const keywordPages = async function* (this: JobTechAdapter, keyword: string): AsyncGenerator<Job[]> {
       for (let page = 1; page <= MAX_PAGES; page++) {
         if (ctx.abortSignal.aborted) return;
-        if (attempts > 0) await sleep(this.requestDelayMs);
+        if (page > 1) await sleep(this.requestDelayMs);
 
         attempts++;
         let json: JobTechPage;
@@ -144,10 +145,29 @@ export class JobTechAdapter implements SourceAdapter {
         } catch {
           failures++;
           ctx.emitProgress(`JobTech: "${keyword}" page ${page} request failed`);
-          break;
+          return;
         }
+        yield parseJobTech(json);
+        const rawLen = Array.isArray(json.hits) ? json.hits.length : 0;
+        if (rawLen < PAGE_LIMIT || page * PAGE_LIMIT >= (json.total?.value ?? 0)) return;
+      }
+    }.bind(this);
+    const collect = async (keyword: string): Promise<Job[][]> => {
+      const pages: Job[][] = [];
+      for await (const jobs of keywordPages(keyword)) pages.push(jobs);
+      return pages;
+    };
 
-        for (const job of parseJobTech(json)) {
+    // Keywords are independent searches: the next one is fetched in the background while the
+    // current one streams, so two run at once and results keep keyword order.
+    let prefetched: Promise<Job[][]> | null = null;
+    for (let i = 0; i < keywords.length; i++) {
+      if (ctx.abortSignal.aborted) return;
+      const current = prefetched;
+      prefetched = i + 1 < keywords.length ? collect(keywords[i + 1]!) : null;
+      const pages: AsyncIterable<Job[]> | Iterable<Job[]> = current ? await current : keywordPages(keywords[i]!);
+      for await (const jobs of pages) {
+        for (const job of jobs) {
           // No title prefilter: `q` already scoped the results (title or description
           // match), and a generic title is exactly what semantic rescue recovers.
           if (seen.has(job.url)) continue;
@@ -155,9 +175,6 @@ export class JobTechAdapter implements SourceAdapter {
           total++;
           yield job;
         }
-
-        const rawLen = Array.isArray(json.hits) ? json.hits.length : 0;
-        if (rawLen < PAGE_LIMIT || page * PAGE_LIMIT >= (json.total?.value ?? 0)) break;
       }
     }
 

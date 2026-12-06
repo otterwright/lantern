@@ -271,3 +271,58 @@ test('GET / limit query param: an out-of-range value is clamped to 100', async (
   const res = await runs.request('/?limit=99999');
   expect(res.status).toBe(200);
 });
+
+test('a keywords search writes criteria from the form without calling the LLM for interpretation', async () => {
+  setLlm(async () => ({ verdicts: [] }));
+  const res = await runs.request('/scan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: J({ keywords: { roles: ['Product Engineer', ' FDE '], locations: ['India'], remote: 'include' } }),
+  });
+  expect(res.status).toBe(202);
+  const body = await res.json();
+  expect(body.criteria.title.positive).toEqual(['product engineer', 'fde']);
+  await waitUntilIdle();
+  expect(llmCalls.filter(c => c.task === 'nl-filter').length).toBe(0);
+  const row = memDb.query('SELECT yaml, source_text FROM criteria WHERE id = 1').get() as { yaml: string; source_text: string };
+  expect(row.source_text).toBe('Keywords: product engineer, fde · in india or remote');
+  const stored = yaml.load(row.yaml) as { location: { allowed: string[]; always_allow: string[] } };
+  expect(stored.location.always_allow).toEqual(['india']);
+  expect(stored.location.allowed).toContain('remote');
+});
+
+test('a keywords search with no role keyword is a 400 and frees the scan lock', async () => {
+  const res = await runs.request('/scan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: J({ keywords: { roles: ['  '] } }),
+  });
+  expect(res.status).toBe(400);
+  expect(scan.getScanningState()).toBeFalsy();
+});
+
+test('with AI off a sentence query is refused, and a keywords search ranks locally with no L2 call', async () => {
+  memDb.run(`INSERT INTO settings (key, value_json, updated_at) VALUES ('ai_mode', '{"mode":"off"}', 0)`);
+  setLlm(async () => ({ verdicts: [] }));
+
+  const sentence = await runs.request('/scan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: J({ query: 'backend engineer' }),
+  });
+  expect(sentence.status).toBe(400);
+  expect((await sentence.json()).code).toBe('ai_off');
+  expect(scan.getScanningState()).toBeFalsy();
+
+  const res = await runs.request('/scan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: J({ keywords: { roles: ['backend engineer'] } }),
+  });
+  expect(res.status).toBe(202);
+  const { runId } = await res.json();
+  await waitUntilIdle();
+  expect(llmCalls.length).toBe(0);
+  const run = memDb.query('SELECT finished_at FROM runs WHERE id = ?').get(runId) as { finished_at: number | null };
+  expect(run.finished_at).not.toBeNull();
+});

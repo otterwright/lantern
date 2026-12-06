@@ -177,6 +177,7 @@ describe('WorkdayAdapter pagination', () => {
     const jobs: Job[] = [];
     for await (const job of new WorkdayAdapter().fetch(makeCtx())) jobs.push(job);
     expect(jobs).toHaveLength(23);
-    expect(call).toBe(2);
+    // Pages after 0 are fetched in parallel, so page 2 may already be in flight when page 1 comes back short.
+    expect(call).toBeLessThanOrEqual(3);
   });
 });

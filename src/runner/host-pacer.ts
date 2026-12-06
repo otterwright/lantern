@@ -14,14 +14,14 @@ export interface HostLimit {
   paceMs: number;
 }
 
-const DEFAULT_LIMIT: HostLimit = { maxInFlight: 2, paceMs: 300 };
+const DEFAULT_LIMIT: HostLimit = { maxInFlight: 3, paceMs: 300 };
 
 // Only vendors that have shown rate limiting, or whose hosts are shared by many thousands of
 // boards, deviate from the default. Workable is the strictest: one request at a time.
 const HOST_LIMITS: Record<string, HostLimit> = {
-  greenhouse: { maxInFlight: 4, paceMs: 200 },
-  ashby: { maxInFlight: 4, paceMs: 200 },
-  lever: { maxInFlight: 4, paceMs: 200 },
+  greenhouse: { maxInFlight: 8, paceMs: 100 },
+  ashby: { maxInFlight: 8, paceMs: 100 },
+  lever: { maxInFlight: 8, paceMs: 100 },
   smartrecruiters: { maxInFlight: 3, paceMs: 300 },
   rippling: { maxInFlight: 2, paceMs: 600 },
   recruitee: { maxInFlight: 2, paceMs: 600 },

@@ -28,6 +28,14 @@ export const CDX_QUERIES: CdxQuery[] = [
   { type: 'breezy', url: '*.breezy.hr' },
   { type: 'teamtailor', url: '*.teamtailor.com' },
   { type: 'rippling', url: 'ats.rippling.com/*' },
+  { type: 'gem', url: 'jobs.gem.com/*' },
+  { type: 'manatal', url: 'www.careers-page.com/*' },
+  { type: 'manatal', url: 'careers-page.com/*' },
+  { type: 'pinpoint', url: '*.pinpointhq.com' },
+  { type: 'homerun', url: '*.homerun.co' },
+  { type: 'bamboohr', url: '*.bamboohr.com' },
+  { type: 'workday', url: '*.myworkdayjobs.com' },
+  { type: 'oracle', url: '*.oraclecloud.com' },
 ];
 
 /** Boards whose tenant is the first URL path segment, by exact host. */
@@ -38,6 +46,8 @@ const PATH_HOSTS: Partial<Record<DiscoverableType, string[]>> = {
   workable: ['apply.workable.com'],
   smartrecruiters: ['jobs.smartrecruiters.com', 'careers.smartrecruiters.com'],
   rippling: ['ats.rippling.com'],
+  gem: ['jobs.gem.com'],
+  manatal: ['www.careers-page.com', 'careers-page.com'],
 };
 
 /** Boards whose tenant is a single DNS label directly under one of these suffixes. */
@@ -46,6 +56,9 @@ const SUBDOMAIN_SUFFIXES: Partial<Record<DiscoverableType, string[]>> = {
   personio: ['.jobs.personio.de', '.jobs.personio.com'],
   breezy: ['.breezy.hr'],
   teamtailor: ['.teamtailor.com'],
+  pinpoint: ['.pinpointhq.com'],
+  homerun: ['.homerun.co'],
+  bamboohr: ['.bamboohr.com'],
 };
 
 // Path segments and subdomain labels that are product infrastructure, not a
@@ -61,14 +74,19 @@ const RESERVED = new Set([
   'webhooks', 'hooks', 'connect', 'integrations', 'scim', 'learn', 'academy', 'pages', 'cloud',
   'web', 'm', 'mobile', 'error', 'errors', 'health', 'healthcheck', 'search', 'about', 'apply',
   'privacy', 'terms', 'legal', 'security', 'v0', 'v1', 'v2', 'oneclick-ui', 'oneclick', 'ci',
-  'j', 'na', 'eu', 'us', 'tt', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'null', 'undefined',
+  'j', 'na', 'eu', 'us', 'tt', 'feed', 'wday', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'null', 'undefined',
 ]);
 
 const FILE_EXTENSION_RX = /\.(js|mjs|css|json|xml|png|jpe?g|gif|svg|ico|txt|map|woff2?|ttf|eot|html?|php|pdf|webmanifest|rss|atom)$/i;
 // Rippling prefixes some board URLs with a locale ("/en-GB/acme/jobs").
 const LOCALE_RX = /^[a-z]{2}(-([a-z]{2}|\d{3}))?$/i;
 
-function cleanSlug(raw: string | undefined, lowercase: boolean): string | null {
+// Gem vanity slugs may start with '-' ("-joinforage"); the adapter accepts the same set.
+const GEM_SLUG_RX = /^[a-z0-9_-]{1,64}$/i;
+// Workday and Oracle career-site names (External_Career_Site, CX_1), as their adapters accept them.
+const SITE_RX = /^[A-Za-z0-9_-]{1,80}$/;
+
+function cleanSlug(raw: string | undefined, lowercase: boolean, type?: DiscoverableType): string | null {
   if (!raw) return null;
   let slug: string;
   try {
@@ -80,12 +98,57 @@ function cleanSlug(raw: string | undefined, lowercase: boolean): string | null {
   if (RESERVED.has(slug.toLowerCase()) || FILE_EXTENSION_RX.test(slug)) return null;
   // A trailing dot/dash is a typo or an artifact of a URL pattern, not a tenant.
   if (/[.\-]$/.test(slug)) return null;
+  if (type === 'gem') return GEM_SLUG_RX.test(slug) ? slug : null;
   try {
     assertValidSlug(slug);
   } catch {
     return null;
   }
   return slug;
+}
+
+function cleanSite(raw: string | undefined): string | null {
+  if (!raw || !SITE_RX.test(raw) || RESERVED.has(raw.toLowerCase())) return null;
+  return raw;
+}
+
+// Workday and Oracle boards need a career-site name besides the tenant, so their
+// slug counts key on an encoded "tenant|part|part" string, split by splitSlug.
+const COMPOSITE_SEP = '|';
+const WORKDAY_HOST_RX = /^([a-z0-9][a-z0-9-]*)\.(wd\d{1,3})\.myworkdayjobs\.com$/;
+const ORACLE_HOST_RX = /^([a-z0-9][a-z0-9-]{0,30}\.fa\.[a-z0-9]{2,8}(?:\.[a-z0-9]{2,8})?)\.oraclecloud\.com$/;
+
+/** `{tenant}.wd{N}.myworkdayjobs.com/{locale?}/{site}` or the `/wday/cxs/{tenant}/{site}` API path. */
+function workdaySlug(host: string, url: URL): string | null {
+  const m = WORKDAY_HOST_RX.exec(host);
+  if (!m) return null;
+  const tenant = cleanSlug(m[1], true);
+  if (!tenant) return null;
+  const segs = url.pathname.split('/').filter(Boolean);
+  let site: string | undefined;
+  if (segs[0]?.toLowerCase() === 'wday') site = segs[1]?.toLowerCase() === 'cxs' ? segs[3] : undefined;
+  else site = LOCALE_RX.test(segs[0] ?? '') ? segs[1] : segs[0];
+  const clean = cleanSite(site);
+  return clean ? [tenant, m[2], clean].join(COMPOSITE_SEP) : null;
+}
+
+/** `{prefix}.oraclecloud.com/hcmUI/CandidateExperience/{lang}/sites/{site}`. */
+function oracleSlug(host: string, url: URL): string | null {
+  const m = ORACLE_HOST_RX.exec(host);
+  if (!m) return null;
+  const segs = url.pathname.split('/').filter(Boolean);
+  if (segs[0]?.toLowerCase() !== 'hcmui' || segs[1]?.toLowerCase() !== 'candidateexperience') return null;
+  const at = segs.findIndex(s => s.toLowerCase() === 'sites');
+  const site = at > 1 ? cleanSite(segs[at + 1]) : null;
+  return site ? [m[1], site].join(COMPOSITE_SEP) : null;
+}
+
+/** The source identifier and config a (possibly encoded) slug stands for. */
+export function splitSlug(type: DiscoverableType, slug: string): { identifier: string; config?: Record<string, string> } {
+  const parts = slug.split(COMPOSITE_SEP);
+  if (type === 'workday' && parts.length === 3) return { identifier: parts[0], config: { dc: parts[1], site: parts[2] } };
+  if (type === 'oracle' && parts.length === 2) return { identifier: parts[0], config: { site: parts[1] } };
+  return { identifier: slug };
 }
 
 /** Tenant segment of a path-style board URL, applying the per-type special cases. */
@@ -106,7 +169,7 @@ function pathSlug(type: DiscoverableType, url: URL): string | null {
     // A bare "en-GB" is a locale landing page, never a tenant.
     if (segs.length === 1 && segs[0].includes('-')) return null;
   }
-  return cleanSlug(segs[0], false);
+  return cleanSlug(segs[0], false, type);
 }
 
 /**
@@ -125,6 +188,8 @@ export function extractSlug(type: DiscoverableType, rawUrl: string): string | nu
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
   const host = url.hostname.toLowerCase().replace(/\.$/, '');
 
+  if (type === 'workday') return workdaySlug(host, url);
+  if (type === 'oracle') return oracleSlug(host, url);
   if (PATH_HOSTS[type]?.includes(host)) return pathSlug(type, url);
 
   for (const suffix of SUBDOMAIN_SUFFIXES[type] ?? []) {
@@ -151,6 +216,7 @@ export function addUrl(counts: SlugCounts, type: DiscoverableType, rawUrl: strin
 export interface Candidate {
   type: DiscoverableType;
   identifier: string;
+  config?: Record<string, string>;
   /** Crawled URLs seen for this tenant, used to rank before the per-type cap. */
   weight: number;
 }
@@ -170,13 +236,20 @@ export function buildCandidates(
   const found: Record<string, number> = {};
   const capped: Record<string, number> = {};
   for (const [type, counts] of Object.entries(slugs) as [DiscoverableType, SlugCounts][]) {
-    const all: Candidate[] = [];
-    for (const [key, variants] of Object.entries(counts)) {
-      if (seeded.has(seedKey(type, key))) continue;
+    // Keyed by identifier: a Workday or Oracle tenant crawled under several sites keeps
+    // its most-crawled one, since a source is unique on (type, identifier).
+    const byIdentifier = new Map<string, Candidate>();
+    for (const variants of Object.values(counts)) {
       const ranked = Object.entries(variants).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
       const weight = ranked.reduce((n, [, c]) => n + c, 0);
-      all.push({ type, identifier: ranked[0][0], weight });
+      const { identifier, config } = splitSlug(type, ranked[0][0]);
+      const key = seedKey(type, identifier);
+      if (seeded.has(key)) continue;
+      const prior = byIdentifier.get(key);
+      if (prior && (prior.weight > weight || (prior.weight === weight && prior.identifier <= identifier))) continue;
+      byIdentifier.set(key, { type, identifier, ...(config ? { config } : {}), weight });
     }
+    const all = [...byIdentifier.values()];
     all.sort((a, b) => b.weight - a.weight || a.identifier.toLowerCase().localeCompare(b.identifier.toLowerCase()));
     found[type] = all.length;
     if (all.length > cap) capped[type] = all.length - cap;
@@ -196,6 +269,13 @@ export function prettifySlug(slug: string): string {
     .filter(Boolean)
     .map(w => (/^\d+$/.test(w) ? w : w[0].toUpperCase() + w.slice(1)))
     .join(' ');
+}
+
+/** Display-name fallback for a board. Oracle identifiers are hosts ("acme-ibwwjb.fa.ocs"), so only
+ *  the tenant label counts, without the random six-character suffix Oracle adds to some. */
+export function fallbackName(type: DiscoverableType, identifier: string): string {
+  if (type === 'oracle') return prettifySlug(identifier.split('.')[0].replace(/-[a-z0-9]{6}$/, ''));
+  return prettifySlug(identifier);
 }
 
 export interface CdxDeps {
@@ -509,11 +589,12 @@ export async function verifyCandidates(
   await Promise.all(Array.from({ length: Math.max(1, opts.concurrency) }, worker));
 }
 
-/** A verified board. Only type, identifier and display_name reach the output file. */
+/** A verified board. Only type, identifier, display_name and any config reach the output file. */
 export interface VerifiedBoard {
   type: DiscoverableType;
   identifier: string;
   display_name: string;
+  config?: Record<string, string>;
   jobs: number;
   verified_at: string;
 }
@@ -541,7 +622,9 @@ export function renderDiscoveredFile(meta: OutputMeta, boards: VerifiedBoard[]):
   };
   // Job counts and verification dates stay in the cache: they change on every run and
   // would make each regeneration rewrite every line.
-  const lines = sorted.map(b => `    ${JSON.stringify({ type: b.type, identifier: b.identifier, display_name: b.display_name })}`);
+  const lines = sorted.map(
+    b => `    ${JSON.stringify({ type: b.type, identifier: b.identifier, display_name: b.display_name, ...(b.config ? { config: b.config } : {}) })}`,
+  );
   return `{\n  "generated": ${JSON.stringify(header)},\n  "sources": [\n${lines.join(',\n')}\n  ]\n}\n`;
 }
 

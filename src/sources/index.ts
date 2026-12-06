@@ -24,6 +24,11 @@ import { HnHiringAdapter } from './hn-hiring';
 import { BreezyAdapter } from './breezy';
 import { RipplingAdapter } from './rippling';
 import { TeamtailorAdapter } from './teamtailor';
+import { GemAdapter } from './gem';
+import { PinpointAdapter } from './pinpoint';
+import { ManatalAdapter } from './manatal';
+import { HomerunAdapter } from './homerun';
+import { OracleAdapter } from './oracle';
 
 export const adapterRegistry: Record<string, SourceAdapter> = {
   greenhouse: new GreenhouseAdapter(),
@@ -51,6 +56,11 @@ export const adapterRegistry: Record<string, SourceAdapter> = {
   breezy: new BreezyAdapter(),
   rippling: new RipplingAdapter(),
   teamtailor: new TeamtailorAdapter(),
+  gem: new GemAdapter(),
+  pinpoint: new PinpointAdapter(),
+  manatal: new ManatalAdapter(),
+  homerun: new HomerunAdapter(),
+  oracle: new OracleAdapter(),
 };
 
 export function getAdapter(type: string): SourceAdapter | null {
@@ -68,7 +78,10 @@ export type DetectedBoard =
   | { type: 'bamboohr'; identifier: string }
   | { type: 'breezy'; identifier: string }
   | { type: 'rippling'; identifier: string }
-  | { type: 'teamtailor'; identifier: string };
+  | { type: 'teamtailor'; identifier: string }
+  | { type: 'gem'; identifier: string }
+  | { type: 'pinpoint'; identifier: string }
+  | { type: 'manatal'; identifier: string };
 
 // Teamtailor's own product/marketing subdomains, which are not customer tenants.
 const TEAMTAILOR_RESERVED_HOSTS = new Set([
@@ -126,9 +139,18 @@ export function detectBoard(careersUrl: string): DetectedBoard | null {
     return { type: 'teamtailor', identifier: teamtailor[1] };
   }
 
-  // Workday is intentionally not auto-detected: its source needs a composite
-  // tenant + datacenter + site (config_json), which DetectedBoard's single
-  // `identifier` can't carry. Workday sources are added via Settings / seeds.
+  const gem = url.match(/^https?:\/\/jobs\.gem\.com\/([a-z0-9_-]+)(?:[/?#]|$)/i);
+  if (gem) return { type: 'gem', identifier: gem[1] };
+
+  const pinpoint = url.match(/^https?:\/\/([a-z0-9][a-z0-9-]*)\.pinpointhq\.com(?:[/?#:]|$)/i);
+  if (pinpoint && pinpoint[1].toLowerCase() !== 'www') return { type: 'pinpoint', identifier: pinpoint[1] };
+
+  const manatal = url.match(/^https?:\/\/(?:www\.)?careers-page\.com\/([a-z0-9][a-z0-9-]*)(?:[/?#]|$)/i);
+  if (manatal) return { type: 'manatal', identifier: manatal[1] };
+
+  // Workday and Oracle are intentionally not auto-detected: each needs a career-site
+  // name in config_json, which DetectedBoard's single `identifier` can't carry.
+  // Homerun's public board URL doesn't carry its feed slug. Add these via Settings / seeds.
 
   return null;
 }

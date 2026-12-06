@@ -103,7 +103,9 @@ const STAGES: { key: Phase; label: string }[] = [
 // A vertical run of stages joined by a hairline: done ones check off in amber,
 // the live one glows with its own progress, pending ones wait in outline.
 // Typographic and quiet; the counts are the content.
-export function PipelineView({ p, startedAt }: { p: Pipeline; startedAt: number }) {
+/** `local`: AI is off, so there is no Claude scoring stage. */
+export function PipelineView({ p, startedAt, local }: { p: Pipeline; startedAt: number; local?: boolean }) {
+  const stages = local ? STAGES.filter(st => st.key !== 'scoring') : STAGES;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (p.phase === 'done' || p.failed) return;
@@ -115,7 +117,7 @@ export function PipelineView({ p, startedAt }: { p: Pipeline; startedAt: number 
   return (
     <div className="pipeline" style={{ marginTop: 'var(--space-xl)' }}>
       <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-        {STAGES.map((s, i) => {
+        {stages.map((s, i) => {
           const state = i < cur ? 'done' : i === cur ? 'active' : 'pending';
           const shown = p.failed && state === 'active' ? 'failed' : state;
           const { meta, frac, warn } = stageMeta(s.key, p, state);

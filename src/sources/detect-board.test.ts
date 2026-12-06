@@ -36,7 +36,21 @@ describe('detectBoard', () => {
     expect(detectBoard('https://www.teamtailor.com/en/')).toBeNull();
   });
 
+  test('recognises Gem, Pinpoint and Manatal board URLs', () => {
+    expect(detectBoard('https://jobs.gem.com/-joinforage')).toEqual({ type: 'gem', identifier: '-joinforage' });
+    expect(detectBoard('https://acme.pinpointhq.com/en/postings/1')).toEqual({ type: 'pinpoint', identifier: 'acme' });
+    expect(detectBoard('https://www.pinpointhq.com/')).toBeNull();
+    expect(detectBoard('https://www.careers-page.com/manatal/job/ABC')).toEqual({ type: 'manatal', identifier: 'manatal' });
+  });
+
+  test('does not auto-detect Oracle or Homerun, which need more than a slug', () => {
+    expect(detectBoard('https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs')).toBeNull();
+    expect(detectBoard('https://acme.homerun.co/')).toBeNull();
+  });
+
   test('does not match look-alike hosts or unknown URLs', () => {
+    expect(detectBoard('https://jobs.gem.com.evil.example/acme')).toBeNull();
+    expect(detectBoard('https://acme.pinpointhq.com.evil.example/')).toBeNull();
     expect(detectBoard('https://evil.example/ats.rippling.com/acme')).toBeNull();
     expect(detectBoard('https://acme.breezy.hr.evil.example/')).toBeNull();
     expect(detectBoard('https://acme.teamtailor.com.evil.example/')).toBeNull();

@@ -7,10 +7,12 @@ import {
   cdxNumPages,
   cdxPageUrls,
   extractSlug,
+  fallbackName,
   listCrawls,
   parseCdxBlock,
   prettifySlug,
   renderDiscoveredFile,
+  splitSlug,
   surtPrefix,
   verifyCandidates,
   workableCompanyName,
@@ -85,6 +87,46 @@ describe('extractSlug', () => {
     expect(extractSlug('teamtailor', 'https://acme.na.teamtailor.com/jobs')).toBeNull();
     expect(extractSlug('teamtailor', 'https://career.teamtailor.com/')).toBeNull();
     expect(extractSlug('teamtailor', 'https://tt.teamtailor.com/jobs')).toBeNull();
+    expect(extractSlug('pinpoint', 'https://Acme.pinpointhq.com/en/postings/1')).toBe('acme');
+    expect(extractSlug('homerun', 'https://acme.homerun.co/engineer')).toBe('acme');
+    expect(extractSlug('homerun', 'https://feed.homerun.co/acme')).toBeNull();
+    expect(extractSlug('bamboohr', 'https://acme.bamboohr.com/careers/12')).toBe('acme');
+    expect(extractSlug('bamboohr', 'https://www.bamboohr.com/')).toBeNull();
+  });
+
+  test('gem and manatal: path slugs, Gem keeps a leading dash', () => {
+    expect(extractSlug('gem', 'https://jobs.gem.com/-joinforage/abc')).toBe('-joinforage');
+    expect(extractSlug('gem', 'https://jobs.gem.com/11x-ai')).toBe('11x-ai');
+    expect(extractSlug('gem', 'https://jobs.gem.com/%2e%2e')).toBeNull();
+    expect(extractSlug('manatal', 'https://www.careers-page.com/manatal/job/L9Y69V66')).toBe('manatal');
+    expect(extractSlug('manatal', 'https://careers-page.com/acme-co')).toBe('acme-co');
+    expect(extractSlug('manatal', 'https://www.careers-page.com/static/x.js')).toBeNull();
+  });
+
+  test('workday: tenant, datacenter and site, with or without a locale or the cxs API path', () => {
+    expect(extractSlug('workday', 'https://Nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/x'))
+      .toBe('nvidia|wd5|NVIDIAExternalCareerSite');
+    expect(extractSlug('workday', 'https://acme.wd1.myworkdayjobs.com/External_Careers')).toBe('acme|wd1|External_Careers');
+    expect(extractSlug('workday', 'https://acme.wd1.myworkdayjobs.com/wday/cxs/acme/Site_1/jobs')).toBe('acme|wd1|Site_1');
+    expect(extractSlug('workday', 'https://acme.wd1.myworkdayjobs.com/')).toBeNull();
+    expect(extractSlug('workday', 'https://acme.wd1.myworkdayjobs.com/en-US')).toBeNull();
+    expect(extractSlug('workday', 'https://www.myworkdayjobs.com/x')).toBeNull();
+    expect(extractSlug('workday', 'https://acme.wd1.myworkdayjobs.com.evil.com/x')).toBeNull();
+  });
+
+  test('oracle: host prefix and candidate-experience site', () => {
+    expect(extractSlug('oracle', 'https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/123'))
+      .toBe('eeho.fa.us2|CX_1');
+    expect(extractSlug('oracle', 'https://hccz.fa.em3.oraclecloud.com/hcmUI/CandidateExperience/en-GB/sites/CX_2'))
+      .toBe('hccz.fa.em3|CX_2');
+    expect(extractSlug('oracle', 'https://eeho.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/x')).toBeNull();
+    expect(extractSlug('oracle', 'https://objectstorage.us-ashburn-1.oraclecloud.com/n/x')).toBeNull();
+  });
+
+  test('splitSlug turns composite slugs into identifier and config', () => {
+    expect(splitSlug('workday', 'acme|wd5|External')).toEqual({ identifier: 'acme', config: { dc: 'wd5', site: 'External' } });
+    expect(splitSlug('oracle', 'eeho.fa.us2|CX_1')).toEqual({ identifier: 'eeho.fa.us2', config: { site: 'CX_1' } });
+    expect(splitSlug('ashby', 'ramp')).toEqual({ identifier: 'ramp' });
   });
 });
 
@@ -118,6 +160,24 @@ describe('candidates', () => {
     const capped = buildCandidates(slugs, seeded, 2);
     expect(capped.candidates.filter(c => c.type === 'ashby').map(c => c.identifier)).toEqual(['big', 'Ramp']);
     expect(capped.capped).toEqual({ ashby: 1 });
+  });
+
+  test('buildCandidates splits composite slugs, keeps one site per tenant and drops seeded tenants', () => {
+    const slugs = {
+      workday: {
+        'acme|wd5|external': { 'acme|wd5|External': 5 },
+        'acme|wd5|internal': { 'acme|wd5|Internal': 1 },
+        'salesforce|wd12|external_career_site': { 'salesforce|wd12|External_Career_Site': 9 },
+      },
+    };
+    const { candidates } = buildCandidates(slugs, new Set(['workday::salesforce']), 100);
+    expect(candidates).toEqual([{ type: 'workday', identifier: 'acme', config: { dc: 'wd5', site: 'External' }, weight: 5 }]);
+  });
+
+  test('fallbackName uses only the tenant label of an Oracle host', () => {
+    expect(fallbackName('oracle', 'airborneo-iacatj.fa.ocs')).toBe('Airborneo');
+    expect(fallbackName('oracle', 'eeho.fa.us2')).toBe('Eeho');
+    expect(fallbackName('ashby', 'acme-corp')).toBe('Acme Corp');
   });
 
   test('prettifySlug and workableCompanyName', () => {
@@ -273,6 +333,15 @@ describe('renderDiscoveredFile', () => {
     const entry = (JSON.parse(text) as { sources: object[] }).sources[0];
     expect(Object.keys(entry)).toEqual(['type', 'identifier', 'display_name']);
     expect(text).not.toContain('verified_at":"2026');
+  });
+
+  test('a Workday or Oracle entry also carries its config', () => {
+    const text = renderDiscoveredFile(meta, [
+      { type: 'workday', identifier: 'acme', display_name: 'Acme', config: { dc: 'wd5', site: 'External' }, jobs: 1, verified_at: '2026-12-06' },
+    ]);
+    expect((JSON.parse(text) as { sources: object[] }).sources[0]).toEqual({
+      type: 'workday', identifier: 'acme', display_name: 'Acme', config: { dc: 'wd5', site: 'External' },
+    });
   });
 
   test('is independent of input order', () => {

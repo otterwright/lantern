@@ -261,3 +261,22 @@ test('POST with two discovered case variants adopts exactly one and leaves the o
     { id: lower, origin: null, enabled: 1 },
   ]);
 });
+
+function postSource(source: Record<string, unknown>) {
+  return req('/api/sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ display_name: 'Acme', ...source }),
+  });
+}
+
+test('POST /api/sources accepts a Gem slug starting with a dash', async () => {
+  expect((await postSource({ type: 'gem', identifier: '-joinforage' })).status).toBe(201);
+  expect((await postSource({ type: 'gem', identifier: '../x' })).status).toBe(400);
+});
+
+test('POST /api/sources takes an Oracle host prefix and requires its site', async () => {
+  expect((await postSource({ type: 'oracle', identifier: 'eeho.fa.us2' })).status).toBe(400);
+  expect((await postSource({ type: 'oracle', identifier: 'eeho.fa.us2.evil.com', config_json: { site: 'CX_1' } })).status).toBe(400);
+  expect((await postSource({ type: 'oracle', identifier: 'eeho.fa.us2', config_json: { site: 'CX_1' } })).status).toBe(201);
+});

@@ -11,6 +11,8 @@ import { GATED_USER_AGENT } from './gated-util';
 const WORKDAY_HOST_RX = /^[a-z0-9][a-z0-9-]*\.wd\d+\.myworkdayjobs\.com$/;
 const PAGE_SIZE = 20;
 const MAX_PAGES = 50; // ≤1000 postings per tenant — safety cap
+// Pages of one tenant fetched at once once page 0 has given the total. One tenant is one host.
+const PAGE_PARALLEL = 3;
 const REQUEST_HEADERS = { 'User-Agent': GATED_USER_AGENT, Accept: 'application/json' };
 
 interface WorkdayConfig {
@@ -183,27 +185,36 @@ export class WorkdayAdapter implements SourceAdapter {
     // live Salesforce board). Capture it once, from page 0, and otherwise
     // stop on a short raw page (the reliable end-of-results signal).
     let reportedTotal: number | null = null;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      if (ctx.abortSignal.aborted) break;
-      const offset = page * PAGE_SIZE;
+    const fetchPage = async (page: number) => {
       const json = (await fetchJson(apiUrl, {
         allowedHosts,
         headers: REQUEST_HEADERS,
         method: 'POST',
-        body: { appliedFacets: {}, limit: PAGE_SIZE, offset, searchText: '' },
+        body: { appliedFacets: {}, limit: PAGE_SIZE, offset: page * PAGE_SIZE, searchText: '' },
         retries: 1,
         signal: ctx.abortSignal,
       })) as { total?: number; jobPostings?: unknown[] };
+      return { json, rawLength: Array.isArray(json.jobPostings) ? json.jobPostings.length : 0 };
+    };
 
-      if (page === 0 && typeof json.total === 'number') reportedTotal = json.total;
-
-      const jobs = parseWorkday(json, host, site, cfg.display_name, Date.now());
-      for (const job of jobs) yield job;
-      total += jobs.length;
-
-      const rawPageLength = Array.isArray(json.jobPostings) ? json.jobPostings.length : 0;
-      const reachedReportedTotal = reportedTotal !== null && offset + PAGE_SIZE >= reportedTotal;
-      if (rawPageLength === 0 || rawPageLength < PAGE_SIZE || reachedReportedTotal) break;
+    // Page 0 alone (it carries the total), then the rest PAGE_PARALLEL at a time, yielded in order.
+    let page = 0;
+    pages: while (page < MAX_PAGES && !ctx.abortSignal.aborted) {
+      const width: number = page === 0 || reportedTotal === null ? 1 : PAGE_PARALLEL;
+      const last: number = Math.min(MAX_PAGES, reportedTotal === null ? MAX_PAGES : Math.ceil(reportedTotal / PAGE_SIZE));
+      const batch: number[] = Array.from({ length: Math.max(1, Math.min(width, last - page)) }, (_, i) => page + i);
+      const results: { json: { total?: number; jobPostings?: unknown[] }; rawLength: number }[] =
+        await Promise.all(batch.map(fetchPage));
+      for (const [i, { json, rawLength }] of results.entries()) {
+        const current = batch[i]!;
+        if (current === 0 && typeof json.total === 'number') reportedTotal = json.total;
+        const jobs = parseWorkday(json, host, site, cfg.display_name, Date.now());
+        for (const job of jobs) yield job;
+        total += jobs.length;
+        const reachedReportedTotal = reportedTotal !== null && (current + 1) * PAGE_SIZE >= reportedTotal;
+        if (rawLength === 0 || rawLength < PAGE_SIZE || reachedReportedTotal) break pages;
+      }
+      page += batch.length;
     }
 
     ctx.emitProgress(`${cfg.display_name}: ${total} jobs`, total);

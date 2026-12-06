@@ -23,6 +23,7 @@ const WWR_CATEGORIES = [
   'all-other-remote-jobs',
 ];
 const REQUEST_DELAY_MS = 500;
+const FEEDS_PARALLEL = 3;
 
 function categoryUrl(category: string): string {
   return `https://weworkremotely.com/categories/${category}.rss`;
@@ -97,12 +98,9 @@ export class WeWorkRemotelyAdapter implements SourceAdapter {
     const seen = new Set<string>();
     let total = 0;
     let failures = 0;
-    for (const [i, category] of WWR_CATEGORIES.entries()) {
-      if (ctx.abortSignal.aborted) break;
-      if (i > 0) await sleep(this.requestDelayMs);
-      let xml: string;
+    const fetchFeed = async (category: string): Promise<string | null> => {
       try {
-        xml = await fetchText(categoryUrl(category), {
+        return await fetchText(categoryUrl(category), {
           allowedHosts: WWR_ALLOWED_HOSTS,
           timeoutMs: 30_000,
           retries: 2,
@@ -110,13 +108,22 @@ export class WeWorkRemotelyAdapter implements SourceAdapter {
       } catch {
         failures++;
         ctx.emitProgress(`We Work Remotely: ${category} request failed`);
-        continue;
+        return null;
       }
-      for (const job of parseWeWorkRemotely(xml, keywords)) {
-        if (seen.has(job.url)) continue;
-        seen.add(job.url);
-        total++;
-        yield job;
+    };
+    // FEEDS_PARALLEL feeds per round, a delay between rounds, parsed in category order.
+    for (let i = 0; i < WWR_CATEGORIES.length; i += FEEDS_PARALLEL) {
+      if (ctx.abortSignal.aborted) break;
+      if (i > 0) await sleep(this.requestDelayMs);
+      const feeds = await Promise.all(WWR_CATEGORIES.slice(i, i + FEEDS_PARALLEL).map(fetchFeed));
+      for (const xml of feeds) {
+        if (xml === null) continue;
+        for (const job of parseWeWorkRemotely(xml, keywords)) {
+          if (seen.has(job.url)) continue;
+          seen.add(job.url);
+          total++;
+          yield job;
+        }
       }
     }
     if (failures === WWR_CATEGORIES.length) {

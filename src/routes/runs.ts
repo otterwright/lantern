@@ -7,6 +7,9 @@ import { runFull, createRun, tryAcquireScanLock, releaseScanLock, countUngraded,
 import { llm } from '../llm';
 import { NLFilterShape } from '../llm/schemas';
 import { nlFilterPrompt } from '../llm/prompts';
+import { KeywordsShape, keywordsSummary, keywordsToCriteria } from '../core/keywords';
+import { aiEnabled } from './ai-mode';
+import { zodErrorBody } from '../server/errors';
 
 export const runs = new Hono();
 
@@ -171,6 +174,18 @@ runs.post('/scan', async c => {
     releaseScanLock(lockToken);
     return c.json({ error: 'Query is too long (max 500 characters)' }, 400);
   }
+  // A Keywords-form search: the user's own terms become the criteria directly, no LLM.
+  const rawKeywords = (body as { keywords?: unknown } | null)?.keywords;
+  const keywords = rawKeywords === undefined ? undefined : KeywordsShape.safeParse(rawKeywords);
+  if (keywords && !keywords.success) {
+    releaseScanLock(lockToken);
+    return c.json(zodErrorBody(keywords.error), 400);
+  }
+  const ai = await aiEnabled();
+  if (query && !keywords && !ai) {
+    releaseScanLock(lockToken);
+    return c.json({ error: 'AI is off, so search with keywords instead of a sentence.', code: 'ai_off' }, 400);
+  }
 
   // When the search carries a natural-language query, interpret it into the
   // structured criteria via Claude BEFORE the scan starts (the runner reads the
@@ -183,8 +198,25 @@ runs.post('/scan', async c => {
   // the UI can show "here's what Lantern understood".
   let interpreted: unknown = null;
   let setup: RunSetup;
+  let runQuery = query;
   try {
-    if (query) {
+    if (keywords?.success) {
+      const criteria = keywordsToCriteria(keywords.data);
+      runQuery = keywordsSummary(keywords.data);
+      interpreted = criteria;
+      const existing = db
+        .query<{ source_text: string | null }, []>('SELECT source_text FROM criteria WHERE id = 1')
+        .get();
+      // Same summary = same criteria, so verdicts stay valid (the identical-query rule above).
+      if (existing?.source_text !== runQuery) {
+        db.run(
+          `INSERT INTO criteria (id, yaml, source_text, updated_at) VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET yaml = excluded.yaml, source_text = excluded.source_text, updated_at = excluded.updated_at`,
+          [yaml.dump(criteria, { lineWidth: 120 }), runQuery, Date.now()]
+        );
+        db.run('UPDATE jobs SET l2_verdict_json = NULL, l2_score = NULL, l2_fit = NULL WHERE l2_verdict_json IS NOT NULL');
+      }
+    } else if (query) {
       const existing = db
         .query<{ yaml: string; source_text: string | null }, []>(
           'SELECT yaml, source_text FROM criteria WHERE id = 1'
@@ -209,7 +241,9 @@ runs.post('/scan', async c => {
       } else {
         try {
           const prompt = nlFilterPrompt(query);
+          const nlStart = Date.now();
           const result = await llm.call({ task: 'nl-filter', prompt }, NLFilterShape);
+          console.log(`[timing] nl-filter: ${Date.now() - nlStart}ms`);
           interpreted = result;
           const yamlStr = yaml.dump(result, { lineWidth: 120 });
           const now = Date.now();
@@ -233,7 +267,7 @@ runs.post('/scan', async c => {
       }
     }
 
-    setup = createRun(query || undefined);
+    setup = createRun(runQuery || undefined);
   } catch (err) {
     releaseScanLock(lockToken);
     throw err;
@@ -242,7 +276,7 @@ runs.post('/scan', async c => {
   // Start the scan in the background (don't await) — runFull owns the
   // already-acquired lock from here and releases it in its own finally,
   // however the scan ends. Progress goes through the bus directly.
-  runFull(setup, lockToken).catch(err => {
+  runFull(setup, lockToken, { ai }).catch(err => {
     console.error('[scan] unhandled error:', err);
   });
 

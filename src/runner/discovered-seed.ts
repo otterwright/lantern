@@ -25,12 +25,12 @@ export function seedDiscoveredSources(now: number): void {
   }
   const entries = loadDiscoveredSources();
   if (entries.length === 0) return;
-  const insert = db.prepare<unknown, [string, string, string, number]>(
+  const insert = db.prepare<unknown, [string, string, string, string | null, number]>(
     `INSERT OR IGNORE INTO sources (type, identifier, display_name, enabled, config_json, created_at, origin)
-     VALUES (?, ?, ?, 0, NULL, ?, 'discovered')`
+     VALUES (?, ?, ?, 0, ?, ?, 'discovered')`
   );
   db.transaction(() => {
-    for (const e of entries) insert.run(e.type, e.identifier, e.display_name, now);
+    for (const e of entries) insert.run(e.type, e.identifier, e.display_name, e.config ? JSON.stringify(e.config) : null, now);
     db.run(
       `INSERT INTO settings (key, value_json, updated_at) VALUES ('discovered_seed_hash', ?, ?)
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,

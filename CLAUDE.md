@@ -18,8 +18,8 @@ surface. No headless browser in the default fetch path (an optional, lazy,
 deterministic browser tier handles a few opt-in features — see Critical rule §6).
 
 Criteria is a **derived artifact**, not user-managed: the search endpoint
-generates it from the query and writes the single `criteria` row (id=1) that the
-runner reads. There is no criteria editor and no `/api/criteria` route.
+generates it from the query (or the Keywords form) and writes the single `criteria`
+row (id=1) that the runner reads. There is no criteria editor and no `/api/criteria` route.
 
 ## Stack
 
@@ -54,6 +54,11 @@ runner reads. There is no criteria editor and no `/api/criteria` route.
   also returns the parsed criteria so the UI can show "here's what Lantern
   understood". A no-query body does a plain re-scan of the existing criteria.
   `GET /api/runs/recent-queries` backs the search-box history dropdown.
+  A `{keywords}` body (the Keywords form, `src/core/keywords.ts`) builds the criteria
+  directly with no LLM. **AI mode** (settings KV `ai_mode`: auto|on|off, `routes/ai-mode.ts`;
+  auto = on when `claude --version` answers): with AI off a sentence query is a 400
+  (`code:'ai_off'`), L2 is replaced by `runLocalRankPass` (local `rank_score`, no verdicts),
+  and `/api/health` does not count the missing CLI as a failure.
 - **Source adapters** (`src/sources/*`) are async iterables conforming to
   `SourceAdapter` so the runner can stream `Job` objects into SQLite and
   emit progress without buffering. Registry at `src/sources/index.ts`. Two
@@ -95,11 +100,11 @@ runner reads. There is no criteria editor and no `/api/criteria` route.
   runs between the scan and L2: jobs whose ONLY L1 failure was the missing title
   keyword are promoted (`l1_rescued=1`, ≤40/run) when their embedding is close to
   the centroid of the run's L1 survivors (query anchor if <5). L2 stays the judge. L2 LLM verdict
-  runs as a separate **sequential** pass over L1 survivors **scoped to the run**
+  runs as a separate pass over L1 survivors **scoped to the run**
   (`last_run_id`); verdicts (+ denormalized `l2_score`/`l2_fit`) are stored per
   job and invalidated whenever criteria change. (L2 grades jobs in batches of 20
   per `claude` call — `L2_BATCH_SIZE` — to amortize each subprocess's large
-  uncacheable fixed per-spawn cost; batches run sequentially.)
+  uncacheable fixed per-spawn cost; batches run 3 at a time, `L2_CONCURRENCY`.)
 - **Run scoping & ranking**: `upsertJob` stamps `last_run_id` on every job a run
   surfaces; the Jobs API filters `?run=latest|<id>` and `?fit=1` and orders fit/L2
   views by fit tier then `l2_score DESC` plus a bounded (±0.1) learned-taste delta from
@@ -234,7 +239,7 @@ internal types — convert at the boundary in src/api/client.ts" -->
   Settings criteria editor — don't reintroduce them.
 - L2 grades jobs in batches (`L2_BATCH_SIZE=20`) per `claude` call (`runL2Pass`,
   `batchVerdictPrompt`, `BatchVerdictShape`) to amortize the fixed per-spawn
-  cost each subprocess cold-starts with. Batches are sequential. Don't revert to
+  cost each subprocess cold-starts with. Batches run in waves of 3, results handled in batch order. Don't revert to
   per-job L2 calls.
 - The provider spawns `claude` with `--tools ''` (drops built-in tool defs,
   ~27K -> ~1.5K input tokens/spawn) and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`

@@ -1,6 +1,6 @@
 {
   "name": "lantern",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first job search: describe the role in plain English, Lantern searches hundreds of company job boards and ranks the results with your own Claude Code.",
   "license": "MIT",
   "author": "Otterwright <hello@lantern.otterwright.com>",

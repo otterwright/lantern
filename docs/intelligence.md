@@ -8,7 +8,7 @@ is CPU-only and the vectors never leave the machine.
 
 The model is `all-MiniLM-L6-v2`, quantized to 8-bit and run through the ONNX CPU
 backend ([`src/core/embed.ts`](../src/core/embed.ts)). The first time the feature
-is used it downloads about 25 MB of weights once and caches them under `models/`
+is used it downloads about 23 MB of weights once and caches them under `models/`
 (gitignored). Each job is embedded from its title, company, and description into a
 384-dimension vector, stored once as a BLOB in the `jobs.embedding` column and
 reused thereafter.
@@ -53,7 +53,7 @@ verdicts untouched.
 
 Before L2 grades the survivors, the pre-ranker
 ([`src/runner/preranker.ts`](../src/runner/preranker.ts)) orders them by cosine
-similarity to the search. Because L2 runs sequentially, this means the best
+similarity to the search. Because L2 takes batches in that order, this means the best
 matches are scored first and stream to the UI earliest.
 
 It is **reorder-only**. It never drops a job and never changes the final

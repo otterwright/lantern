@@ -4,7 +4,7 @@
 
 **Type a job in plain English. Get a deduplicated, ghost-filtered, fit-ranked shortlist, all on your own machine.**
 
-Lantern is a local-first job-search harness. One sentence in ("senior backend engineer, remote in Europe, €90k+, no crypto"), a ranked shortlist out. No account, no cloud backend, no data leaving your laptop.
+Lantern is a local-first job-search harness. One sentence in ("senior backend engineer, remote in Europe, €90k+, no crypto"), a ranked shortlist out. No account and no cloud backend: what you search and your results stay on your laptop, and only the text Lantern grades goes to your own Claude Code session.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Runtime: Node.js](https://img.shields.io/badge/runtime-Node.js%2022%2B-black.svg)](https://nodejs.org)
@@ -40,11 +40,11 @@ Lantern takes the middle seat: **honest, local, and selective.** It reads a larg
 
 ## Highlights
 
-- **Plain-English search.** You never fill in a form. A search sentence is parsed into structured criteria (title, location, salary, seniority, exclusions), and the app shows you exactly how it read your request.
+- **Plain-English search, or plain keywords.** Describe the role in a sentence and the app parses it into structured criteria (title, location, salary, seniority, exclusions), showing you exactly how it read your request. Or switch to **Keywords** and fill in the fields yourself: that search needs no AI at all, and results are ranked locally.
 - **Ghost-job signal.** A deterministic scorer rates every posting `high` / `caution` / `suspicious` from age, how long it has stayed open, description quality, reachability, and repost patterns. It shows the reasons behind each rating rather than hiding them behind a number.
 - **Two-tier filtering.** Deterministic rules discard roughly 80% of results at zero cost; only the survivors reach the language model, which grades each against your criteria (and, optionally, your résumé).
 - **Semantic intelligence, run locally.** A small on-device embedding model reorders survivors best-first, folds reworded reposts, and powers a "similar jobs" view. No GPU, no external API.
-- **~460 boards out of the box.** Per-company boards across Greenhouse, Ashby, Lever, Recruitee, SmartRecruiters, Workable, Personio, BambooHR, Workday, Breezy HR, Rippling, and Teamtailor, plus keyword aggregators. Every one is a public HTTP API behind an SSRF guard.
+- **~460 boards out of the box.** Per-company boards across Greenhouse, Ashby, Lever, Recruitee, SmartRecruiters, Workable, Personio, BambooHR, Workday, Breezy HR, Rippling, Teamtailor, Gem, Pinpoint, Manatal, Homerun, and Oracle Recruiting, plus keyword aggregators. Every one is a public HTTP API behind an SSRF guard.
 - **Yours to keep.** SQLite on disk, a three-page web UI, and no telemetry.
 
 ## Quickstart
@@ -52,7 +52,7 @@ Lantern takes the middle seat: **honest, local, and selective.** It reads a larg
 **Prerequisites**
 
 - [Node.js](https://nodejs.org) 22+ (npm comes with it)
-- The [Claude Code](https://claude.com/claude-code) CLI on your `PATH`, signed in. Lantern spawns it to read your search and grade jobs; it is the only external service Lantern talks to.
+- Optional: the [Claude Code](https://claude.com/claude-code) CLI on your `PATH`, signed in. Lantern spawns it to read a sentence search and grade jobs; it is the only service your data is sent to. Without it, search with the Keywords form and Lantern ranks results on your machine.
 
 ```bash
 git clone https://github.com/otterwright/lantern.git
@@ -85,6 +85,8 @@ flowchart TD
     SHORTLIST --> LIVE["Liveness check<br/>only on shortlisted jobs"]
 ```
 
+With Claude off (Settings → **Use Claude**, or no CLI installed), the Keywords form replaces the parsing step and a local score replaces L2 grading, so nothing but the job-board requests leaves your machine.
+
 Deterministic rules (L1) run while jobs stream in, so most of the corpus is discarded before it ever costs a token. The legitimacy and deduplication passes are pure and local. Only L1 survivors reach the language model, and they are graded in batches to keep cost down. See [docs/architecture.md](docs/architecture.md) for the full walk-through.
 
 ## Documentation
@@ -106,9 +108,10 @@ Deterministic rules (L1) run while jobs stream in, so most of the corpus is disc
 Everything is configured from the Settings page, with no config files to edit:
 
 - **Sources roster.** Enable or disable boards, add a company board by pasting its careers URL, and watch each source's last-scan status.
-- **Semantic ranking.** On by default. The first run downloads a ~25 MB embedding model once; turning it off skips the download entirely.
+- **Semantic ranking.** On by default. The first run downloads a ~23 MB embedding model once; turning it off skips the download entirely.
 - **Résumé fit.** Optional. Paste (or import from a PDF) a master résumé to add a "fit vs. your background" sub-score and a gap list alongside the criteria score.
 - **Freshness.** Drop postings older than a set window before they reach grading. On by default at 7 days.
+- **Use Claude.** Auto (on when the CLI answers), on, or off. Off means keyword search with local ranking.
 - **Model overrides.** Choose which Claude model handles parsing and grading.
 
 ## Privacy & scope
@@ -123,7 +126,7 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for the
 
 ## Troubleshooting
 
-- **`claude` not found or not signed in.** Check Settings → System → Health. The CLI must be on `PATH` and logged in.
+- **`claude` not found or not signed in.** Check Settings → System → Health. The CLI must be on `PATH` and logged in for sentence searches; the Keywords form works without it.
 - **`better-sqlite3` fails to install.** A C++ toolchain is needed only on platforms without a prebuilt binary.
 - **Port.** The server always uses port 3000 on localhost.
 - **Windows.** Use the native `claude.exe` installer. An npm-installed `claude.cmd` can't be spawned.

@@ -141,6 +141,7 @@ describe('WeWorkRemotelyAdapter.fetch', () => {
     for await (const _job of iter) {
       ac.abort();
     }
-    expect(calls).toBe(1);
+    // Feeds are fetched three per round: the round in flight finishes, no later round starts.
+    expect(calls).toBe(3);
   });
 });

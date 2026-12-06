@@ -16,7 +16,9 @@ writeFileSync(
     generated: { note: 'fixture' },
     sources: [
       { type: 'ashby', identifier: 'found-co', display_name: 'Found Co', jobs: 4, verified_at: '2026-10-12' },
-      { type: 'workday', identifier: 'not-discoverable', display_name: 'Nope', jobs: 1, verified_at: '2026-10-12' },
+      { type: 'workday', identifier: 'acme', display_name: 'Acme', config: { dc: 'wd5', site: 'External' } },
+      { type: 'gem', identifier: '-joinforage', display_name: 'Forage' },
+      { type: 'jobvite', identifier: 'not-discoverable', display_name: 'Nope', jobs: 1, verified_at: '2026-10-12' },
       { type: 'lever', identifier: '../escape', display_name: 'Escape', jobs: 1, verified_at: '2026-10-12' },
       { type: 'lever', identifier: 'no-name', jobs: 1, verified_at: '2026-10-12' },
     ],
@@ -47,7 +49,9 @@ test('loadDiscoveredSources: keeps valid entries, skips invalid ones and non-dis
   const warnings: string[] = [];
   console.warn = (m: string) => void warnings.push(m);
   try {
-    expect(loadDiscoveredSources().map(s => `${s.type}:${s.identifier}`)).toEqual(['ashby:found-co']);
+    const found = loadDiscoveredSources();
+    expect(found.map(s => `${s.type}:${s.identifier}`)).toEqual(['ashby:found-co', 'workday:acme', 'gem:-joinforage']);
+    expect(found[1].config).toEqual({ dc: 'wd5', site: 'External' });
   } finally {
     console.warn = warn;
   }

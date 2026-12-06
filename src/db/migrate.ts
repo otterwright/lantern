@@ -14,6 +14,7 @@ const SOURCE_TYPE_CHECK = [
   'themuse', 'smartrecruiters_search', 'workingnomads', 'weworkremotely', 'remotive',
   'jobtech', 'hn_hiring',
   'breezy', 'rippling', 'teamtailor',
+  'gem', 'pinpoint', 'manatal', 'homerun', 'oracle',
 ];
 
 const SOURCE_COLUMNS =
@@ -197,6 +198,10 @@ export function runMigrations(db: Database): void {
   // promoted past the title rule. Existing rows default to 0 (not rescued).
   if (!jobsCols.includes('l1_rescued')) {
     db.run('ALTER TABLE jobs ADD COLUMN l1_rescued INTEGER NOT NULL DEFAULT 0');
+  }
+  // rank_score: local ranking for searches run with AI off (runLocalRankPass).
+  if (!jobsCols.includes('rank_score')) {
+    db.run('ALTER TABLE jobs ADD COLUMN rank_score REAL');
   }
   // employment_type: the ATS's structured commitment field, an L1 input the board cache
   // re-evaluates from stored rows. Existing rows stay NULL (unknown) until re-fetched.

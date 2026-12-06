@@ -16,7 +16,7 @@ const JOB_STATUSES = ['new', 'shortlist', 'applied', 'interview', 'offer', 'reje
 const TOTAL_CAP = 10_000;
 const BROAD_ROWS = 5_000;
 
-const JOBS_RANK_ORDER = 'ORDER BY (j.l2_score IS NULL), j.l2_fit DESC, j.l2_score DESC, j.l1_pass DESC, j.first_seen DESC, j.id DESC';
+const JOBS_RANK_ORDER = 'ORDER BY (j.l2_score IS NULL), j.l2_fit DESC, j.l2_score DESC, j.l1_pass DESC, j.rank_score DESC, j.first_seen DESC, j.id DESC';
 
 // Query params are always strings (or absent) at this boundary — a negative
 // LIMIT is "unlimited" in SQLite (bypassing the cap) and a non-numeric value

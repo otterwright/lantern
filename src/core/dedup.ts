@@ -84,9 +84,23 @@ function setsEqual(a: Set<string>, b: Set<string>): boolean {
 // that gate the subset rule would happily swallow an extra "Senior"/"III" on
 // one side as if it were harmless title noise (e.g. "Senior Software Engineer"
 // vs "Software Engineer" — those are different postings, not a rewording).
+// A scan compares each new title against every stored title of the same company, so the
+// same titles are tokenized thousands of times. Cleared when full rather than LRU: cheap and enough.
+const TOKEN_CACHE_MAX = 50_000;
+const tokenCache = new Map<string, Set<string>>();
+function cachedRoleTokens(title: string): Set<string> {
+  let tokens = tokenCache.get(title);
+  if (!tokens) {
+    if (tokenCache.size >= TOKEN_CACHE_MAX) tokenCache.clear();
+    tokens = roleTokens(title);
+    tokenCache.set(title, tokens);
+  }
+  return tokens;
+}
+
 export function rolesMatch(a: string, b: string): boolean {
-  const ta = roleTokens(a);
-  const tb = roleTokens(b);
+  const ta = cachedRoleTokens(a);
+  const tb = cachedRoleTokens(b);
   if (ta.size === 0 || tb.size === 0) return false;
   if (!setsEqual(levelTokens(ta), levelTokens(tb))) return false;
 

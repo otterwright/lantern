@@ -323,17 +323,23 @@ function findFuzzyDuplicate(job: Job): FuzzyCandidateRow | null {
   // company instead of the whole jobs table — the difference between O(n) and
   // O(matches) per insert, which matters once the seed list is hundreds of
   // boards. The same-role-same-place check stays in JS over that small set.
+  // Only the columns the fold test reads: a big company has thousands of rows, and decoding
+  // url/duplicate_urls/l1_reasons for each one on every new job was most of a scan's CPU.
   const candidates = db
-    .query<FuzzyCandidateRow, [string]>(
-      `SELECT id, title, company, location, url, duplicate_urls, l1_pass, l1_reasons, last_run_id
-       FROM jobs WHERE company_norm = ?`
+    .query<{ id: number; title: string; location: string | null }, [string]>(
+      'SELECT id, title, location FROM jobs WHERE company_norm = ?'
     )
     .all(normCo);
 
-  for (const c of candidates) {
-    if (shouldFold({ title: c.title, location: c.location }, { title: job.title, location: job.location })) return c;
-  }
-  return null;
+  const match = candidates.find(c =>
+    shouldFold({ title: c.title, location: c.location }, { title: job.title, location: job.location }));
+  if (!match) return null;
+  return db
+    .query<FuzzyCandidateRow, [number]>(
+      `SELECT id, title, company, location, url, duplicate_urls, l1_pass, l1_reasons, last_run_id
+       FROM jobs WHERE id = ?`
+    )
+    .get(match.id);
 }
 
 interface ExistingUrlRow {
@@ -571,7 +577,7 @@ export function upsertJob(
 // total width only buys parallelism ACROSS vendors: per-host in-flight caps, start
 // gaps and 429 rests (host-pacer.ts) decide how hard any one vendor is hit, because
 // thousands of boards share a few API hosts and a plain wide pool floods them.
-const CONCURRENCY = 10;
+const CONCURRENCY = 24;
 
 // L2 grades jobs in batches of this size per `claude` call to amortize the large
 // FIXED per-spawn cost (minimal system prompt + JSON schema + CLI scaffolding,
@@ -586,6 +592,9 @@ const L2_BATCH_SIZE = 20;
 // Kill-timeout scales with batch size (~24s/job, matching the original 240s for 10)
 // — a bigger batch does proportionally more inference before returning.
 const L2_BATCH_TIMEOUT_MS = L2_BATCH_SIZE * 24_000;
+// Batches graded at once. Same tokens as one at a time, but the pass takes about as long as
+// its slowest wave instead of the sum of every batch.
+const L2_CONCURRENCY = 3;
 
 // Wall-clock cap on one source's whole scan (fetch + enrich). Generous because
 // Workday and LinkedIn paginate slowly with politeness delays, but finite so one
@@ -615,6 +624,8 @@ export interface RunSetup {
 export interface ScanOptions {
   sourceDeadlineMs?: number;
   pacer?: HostPacer;
+  /** Filled with phase wall times in ms (`cache`, `live`, `live:<host>` = when that host's last board finished). */
+  timings?: Record<string, number>;
 }
 
 /**
@@ -1050,6 +1061,8 @@ export async function runScan(
   const { cached, live } = partitionByCache(sources, scanNow, boardCacheTtlMs());
   const tasks: { source: DbSource; stored?: Job[] }[] = live.map(source => ({ source }));
   let cachedJobs = 0;
+  const timings = opts.timings ?? {};
+  const cacheStart = Date.now();
   if (cached.length > 0) {
     bus.emit({
       runId,
@@ -1070,6 +1083,8 @@ export async function runScan(
     });
   }
 
+  timings.cache = Date.now() - cacheStart;
+  const liveStart = Date.now();
   // onError is the safety net for anything scanOne itself didn't catch
   // (e.g. a malformed config_json before the try) — it should be rare.
   await runHostPool(
@@ -1085,7 +1100,10 @@ export async function runScan(
         else markRateLimited(t.source, 'HTTP 429: host was rate-limiting this run, skipped');
       },
     },
-    t => scanOne(t.source, t.stored),
+    async t => {
+      await scanOne(t.source, t.stored);
+      timings[`live:${hostKey(t.source)}`] = Date.now() - liveStart;
+    },
     (t, err) => {
       runErrors.push({ source: t.source.display_name, error: String(err) });
     },
@@ -1094,6 +1112,7 @@ export async function runScan(
   // Rate-limited boards keep their last known jobs in this search, however old: better stale than missing.
   // A board skipped for its enrich pass is re-stamped too (harmless, it is already in this run).
   if (staleFallback.length > 0) await stampStored(staleFallback, () => false);
+  timings.live = Date.now() - liveStart;
 
   let rateLimitedTotal = 0;
   for (const [host, { boards, stale }] of rateLimited) {
@@ -1178,7 +1197,9 @@ export async function runL2Pass(
   // the best jobs earliest (results stream best-first). Reorder only, never drops;
   // no-ops when the embedding feature is off.
   const queryText = criteriaToQueryText(yaml.load(criteriaYaml) as Criteria);
+  const prerankStart = Date.now();
   const ranked = await prerank(survivors, queryText);
+  console.log(`[timing] prerank ${survivors.length} jobs: ${Date.now() - prerankStart}ms`);
   // Bound the pass: grade only the best-ranked N. The rest keep NULL verdicts, so
   // an identical re-search (which reuses the criteria) continues with the next N.
   const cap = l2MaxJobs();
@@ -1227,8 +1248,10 @@ export async function runL2Pass(
   // Grade jobs in batches so one `claude` subprocess scores L2_BATCH_SIZE jobs,
   // amortizing the per-spawn fixed cost (system prompt + schema + CLI startup)
   // across the batch instead of paying it per job. Each batch gets a larger timeout (N jobs ≫ 1).
-  for (let i = 0; i < jobs.length; i += L2_BATCH_SIZE) {
-    const batch = jobs.slice(i, i + L2_BATCH_SIZE);
+  const batches: L2JobRow[][] = [];
+  for (let i = 0; i < jobs.length; i += L2_BATCH_SIZE) batches.push(jobs.slice(i, i + L2_BATCH_SIZE));
+
+  const gradeBatch = async (batch: L2JobRow[], n: number) => {
     const prompt = batchVerdictPrompt(
       criteriaYaml,
       batch.map((j) => ({
@@ -1241,77 +1264,91 @@ export async function runL2Pass(
       resumeText ?? undefined,
       userQuery,
     );
+    const batchStart = Date.now();
+    const result = await llm.call(
+      { task: 'verdict', prompt, timeoutMs: L2_BATCH_TIMEOUT_MS },
+      verdictShape,
+    );
+    console.log(`\n[timing] L2 batch ${n} (${batch.length} jobs): ${Date.now() - batchStart}ms`);
+    return result;
+  };
 
-    try {
-      const { verdicts } = await llm.call(
-        { task: 'verdict', prompt, timeoutMs: L2_BATCH_TIMEOUT_MS },
-        verdictShape,
-      );
-      const byId = new Map(verdicts.map((v) => [v.job_id, v]));
+  // Waves of L2_CONCURRENCY batches; outcomes are handled in batch order, so the abort and
+  // failure-streak rules read exactly as they did one batch at a time.
+  waves: for (let w = 0; w < batches.length; w += L2_CONCURRENCY) {
+    const wave = batches.slice(w, w + L2_CONCURRENCY);
+    const outcomes = await Promise.allSettled(wave.map((batch, k) => gradeBatch(batch, w + k + 1)));
+    for (const [k, outcome] of outcomes.entries()) {
+      const batch = wave[k]!;
+      if (outcome.status === 'fulfilled') {
+        const { verdicts } = outcome.value;
+        const byId = new Map(verdicts.map((v) => [v.job_id, v]));
 
-      if (!batch.some((job) => byId.has(job.id))) {
-        const msg = 'batch response matched no requested job_ids';
+        if (!batch.some((job) => byId.has(job.id))) {
+          const msg = 'batch response matched no requested job_ids';
+          for (const job of batch) errors.push({ id: job.id, error: msg });
+          process.stdout.write('!');
+          streakFirstError ??= msg;
+          consecutiveFailures++;
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            console.error(`\n[l2] ${MAX_CONSECUTIVE_FAILURES} consecutive failed/zero-match batches — aborting`);
+            aborted = true;
+            abortError = streakFirstError;
+            break waves;
+          }
+          continue;
+        }
+
+        consecutiveFailures = 0;
+        streakFirstError = undefined;
+
+        for (const job of batch) {
+          const v = byId.get(job.id);
+          if (!v) {
+            // The model dropped this job from the array. Don't write a verdict;
+            // record it so the run summary reflects the gap (no abort — the call
+            // itself succeeded).
+            errors.push({ id: job.id, error: 'missing from batch response' });
+            process.stdout.write('?');
+            continue;
+          }
+          const { job_id: _drop, ...verdict } = v;
+          db.run('UPDATE jobs SET l2_verdict_json = ?, l2_score = ?, l2_fit = ? WHERE id = ?', [
+            JSON.stringify(verdict),
+            verdict.score,
+            verdict.fit ? 1 : 0,
+            job.id,
+          ]);
+          if (verdict.fit) l2Pass++;
+          process.stdout.write('.');
+          bus.emit({
+            runId,
+            type: 'l2_progress',
+            msg: `L2: scored "${job.title}" at ${job.company}`,
+            data: { jobId: job.id, fit: verdict.fit, score: verdict.score },
+          });
+        }
+      } else {
+        const err = outcome.reason;
+        const msg = err instanceof Error ? err.message : String(err);
         for (const job of batch) errors.push({ id: job.id, error: msg });
         process.stdout.write('!');
+
+        if (err instanceof LlmError && err.kind === 'fatal') {
+          console.error(`\n[l2] fatal provider error — aborting: ${msg}`);
+          aborted = true;
+          abortError = msg;
+          break waves;
+        }
+
         streakFirstError ??= msg;
         consecutiveFailures++;
         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-          console.error(`\n[l2] ${MAX_CONSECUTIVE_FAILURES} consecutive failed/zero-match batches — aborting`);
+          console.error(`\n[l2] ${MAX_CONSECUTIVE_FAILURES} consecutive failures — aborting (last: ${msg})`);
           aborted = true;
           abortError = streakFirstError;
-          break;
+          break waves;
         }
-        continue;
-      }
-
-      consecutiveFailures = 0;
-      streakFirstError = undefined;
-
-      for (const job of batch) {
-        const v = byId.get(job.id);
-        if (!v) {
-          // The model dropped this job from the array. Don't write a verdict;
-          // record it so the run summary reflects the gap (no abort — the call
-          // itself succeeded).
-          errors.push({ id: job.id, error: 'missing from batch response' });
-          process.stdout.write('?');
-          continue;
-        }
-        const { job_id: _drop, ...verdict } = v;
-        db.run('UPDATE jobs SET l2_verdict_json = ?, l2_score = ?, l2_fit = ? WHERE id = ?', [
-          JSON.stringify(verdict),
-          verdict.score,
-          verdict.fit ? 1 : 0,
-          job.id,
-        ]);
-        if (verdict.fit) l2Pass++;
-        process.stdout.write('.');
-        bus.emit({
-          runId,
-          type: 'l2_progress',
-          msg: `L2: scored "${job.title}" at ${job.company}`,
-          data: { jobId: job.id, fit: verdict.fit, score: verdict.score },
-        });
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      for (const job of batch) errors.push({ id: job.id, error: msg });
-      process.stdout.write('!');
-
-      if (err instanceof LlmError && err.kind === 'fatal') {
-        console.error(`\n[l2] fatal provider error — aborting: ${msg}`);
-        aborted = true;
-        abortError = msg;
-        break;
-      }
-
-      streakFirstError ??= msg;
-      consecutiveFailures++;
-      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-        console.error(`\n[l2] ${MAX_CONSECUTIVE_FAILURES} consecutive failures — aborting (last: ${msg})`);
-        aborted = true;
-        abortError = streakFirstError;
-        break;
       }
     }
   }
@@ -1345,32 +1382,75 @@ export async function runL2Pass(
 }
 
 /**
+ * The no-AI stand-in for runL2Pass: ranks the run's L1 survivors by local query similarity
+ * (plus learned taste) into `rank_score`, then ends the run with the same finished_at-then-
+ * l2_done order. Writes no verdicts. With embeddings off every score stays NULL.
+ */
+export async function runLocalRankPass(
+  runId: number,
+  criteriaYaml: string,
+  prerank: typeof prerankSurvivors = prerankSurvivors,
+): Promise<void> {
+  const survivors = db
+    .query<L2JobRow, [number]>(
+      `SELECT id, title, company, location, jd_text, embedding
+       FROM jobs
+       WHERE l1_pass = 1 AND duplicate_of IS NULL AND status != 'hidden' AND last_run_id = ?`
+    )
+    .all(runId);
+  const scores = new Map<number, number>();
+  await prerank(survivors, criteriaToQueryText(yaml.load(criteriaYaml) as Criteria), { scores });
+  db.transaction(() => {
+    db.run('UPDATE jobs SET rank_score = NULL WHERE last_run_id = ?', [runId]);
+    for (const [id, score] of scores) {
+      if (Number.isFinite(score)) db.run('UPDATE jobs SET rank_score = ? WHERE id = ?', [score, id]);
+    }
+  })();
+  const msg = `Ranked ${survivors.length.toLocaleString()} matches locally (AI off)`;
+  console.log(msg);
+  markRunFinished(runId);
+  bus.emit({ runId, type: 'l2_done', msg, data: { l2Pass: 0, errors: 0, aborted: false, local: true } });
+}
+
+/**
  * Runs a scan to completion given a setup already created by createRun(). The
  * caller (POST /api/runs/scan) acquires the scan lock BEFORE the multi-second
  * nl-filter call and before calling createRun — not here — so two overlapping
  * searches can't both start a run. This function takes
  * ownership of that already-held lock and is solely responsible for releasing it.
  */
-export async function runFull(setup: RunSetup, lockToken?: string): Promise<number> {
+export async function runFull(setup: RunSetup, lockToken?: string, opts: { ai?: boolean } = {}): Promise<number> {
   const { runId, sources, criteria, criteriaYaml, criteriaSourceText } = setup;
   const stopHeartbeat = lockToken ? startScanLockHeartbeat(lockToken) : () => {};
+  const timings: Record<string, number> = {};
+  const timed = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
+    const start = Date.now();
+    try {
+      return await work();
+    } finally {
+      timings[phase] = Date.now() - start;
+    }
+  };
   try {
-    await runScan(runId, sources, criteria);
+    await timed('scan', () => runScan(runId, sources, criteria, { timings }));
     // Semantic rescue (L1.5) promotes title-only L1 misses that read like the query.
     // Must run before legitimacy/dedup/L2 so the promoted jobs go through them too.
-    await applySemanticRescue(runId, criteria);
+    await timed('rescue', () => applySemanticRescue(runId, criteria));
     // Deterministic legitimacy (ghost-job) pass — zero LLM cost, so it runs
     // before L2 and the badges are visible while L2 is still scoring.
-    const scored = await applyLegitimacyPass(runId);
+    const scored = await timed('legitimacy', () => applyLegitimacyPass(runId));
     console.log(`Legitimacy: scored ${scored} jobs`);
     // Semantic dedup runs before L2 so near-duplicate reposts are skipped by the
     // expensive scoring pass (and hidden from the default list). Best-effort.
-    const deduped = await applySemanticDedupPass(runId);
+    const deduped = await timed('dedup', () => applySemanticDedupPass(runId));
     console.log(`Semantic dedup: folded ${deduped} duplicate postings`);
     // Same criteria snapshot createRun took for L1 — never re-read here, so a
     // second search's nl-filter racing this run can't change the rubric partway
     // through a single run.
-    await runL2Pass(runId, criteriaYaml, criteriaSourceText);
+    await timed('l2', () => opts.ai === false
+      ? runLocalRankPass(runId, criteriaYaml)
+      : runL2Pass(runId, criteriaYaml, criteriaSourceText));
+    console.log(`[timing] run ${runId}: ${JSON.stringify(timings)}`);
     // runL2Pass writes finished_at itself, right before its terminal l2_done
     // event — covers all its exit paths (normal, no-pending-jobs, abort).
     return runId;

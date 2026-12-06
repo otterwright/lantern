@@ -17,6 +17,11 @@ const SOURCE_TYPE_OPTIONS: { value: SourceType; label: string; placeholder: stri
   { value: 'breezy', label: 'Breezy HR', placeholder: 'subdomain slug (e.g. acme → acme.breezy.hr)' },
   { value: 'rippling', label: 'Rippling', placeholder: 'board slug (ats.rippling.com/slug)' },
   { value: 'teamtailor', label: 'Teamtailor', placeholder: 'subdomain slug (e.g. acme → acme.teamtailor.com)' },
+  { value: 'gem', label: 'Gem', placeholder: 'board slug (jobs.gem.com/slug)' },
+  { value: 'pinpoint', label: 'Pinpoint', placeholder: 'subdomain slug (e.g. acme → acme.pinpointhq.com)' },
+  { value: 'manatal', label: 'Manatal', placeholder: 'career page slug (careers-page.com/slug)' },
+  { value: 'homerun', label: 'Homerun', placeholder: 'company slug (e.g. acme → acme.homerun.co)' },
+  { value: 'oracle', label: 'Oracle Recruiting', placeholder: 'host prefix (e.g. eeho.fa.us2)' },
   { value: 'remoteok', label: 'RemoteOK', placeholder: 'global — searched by your role keyword', aggregator: true },
   { value: 'arbeitnow', label: 'Arbeitnow', placeholder: 'global — searched by your role keyword', aggregator: true },
   { value: 'himalayas', label: 'Himalayas', placeholder: 'global — searched by your role keyword', aggregator: true },
@@ -278,16 +283,19 @@ function AddSourceForm({ onAdded }: { onAdded: () => void }) {
   const [displayName, setDisplayName] = useState('');
   const [wdSite, setWdSite] = useState('');
   const [wdDc, setWdDc] = useState('');
+  const [oracleSite, setOracleSite] = useState('');
   const [serpKey, setSerpKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const typeOpt = SOURCE_TYPE_OPTIONS.find(t => t.value === type)!;
   const isWorkday = type === 'workday';
   const isGoogleJobs = type === 'google_jobs';
+  const isOracle = type === 'oracle';
   const isGated = GATED_TYPES.has(type);
   const workdayReady = !isWorkday || (wdSite.trim() && wdDc.trim());
   const googleReady = !isGoogleJobs || !!serpKey.trim();
-  const ready = identifier.trim() && displayName.trim() && workdayReady && googleReady;
+  const oracleReady = !isOracle || !!oracleSite.trim();
+  const ready = identifier.trim() && displayName.trim() && workdayReady && googleReady && oracleReady;
   const close = () => { setOpen(false); setError(null); };
 
   const handleAdd = async () => {
@@ -298,9 +306,11 @@ function AddSourceForm({ onAdded }: { onAdded: () => void }) {
         ? { site: wdSite.trim(), dc: wdDc.trim() }
         : isGoogleJobs
           ? { apiKey: serpKey.trim() }
-          : undefined;
+          : isOracle
+            ? { site: oracleSite.trim() }
+            : undefined;
       await api.sources.create({ type, identifier: identifier.trim(), display_name: displayName.trim(), config_json });
-      setIdentifier(''); setDisplayName(''); setWdSite(''); setWdDc(''); setSerpKey(''); setOpen(false); onAdded();
+      setIdentifier(''); setDisplayName(''); setWdSite(''); setWdDc(''); setOracleSite(''); setSerpKey(''); setOpen(false); onAdded();
     } catch (e) { setError(errText(e)); } finally { setSaving(false); }
   };
 
@@ -353,6 +363,19 @@ function AddSourceForm({ onAdded }: { onAdded: () => void }) {
           </div>
           <p className="add-note">
             From the careers URL <code>{'{tenant}.{dc}.myworkdayjobs.com/{site}'}</code>, e.g. <code>salesforce</code> · <code>wd12</code> · <code>External_Career_Site</code>.
+          </p>
+        </>
+      )}
+      {isOracle && (
+        <>
+          <div className="add-grid" style={{ gridTemplateColumns: '1fr' }}>
+            <label>
+              <span>Site number</span>
+              <Input value={oracleSite} onChange={e => setOracleSite(e.target.value)} placeholder="e.g. CX_1" />
+            </label>
+          </div>
+          <p className="add-note">
+            From the careers URL <code>{'{prefix}.oraclecloud.com/hcmUI/CandidateExperience/en/sites/{site}'}</code>, e.g. <code>eeho.fa.us2</code> · <code>CX_1</code>.
           </p>
         </>
       )}

@@ -6,7 +6,8 @@ import {
 } from 'lucide-react';
 import { api, formatMoney, type Run, type InterpretedCriteria } from '@/lib/api';
 import { useSSE, type ScanEvent } from '@/lib/sse';
-import { Button, Spinner, Badge, Kbd } from '@/components/ui';
+import { Button, Spinner, Badge, Kbd, Segmented } from '@/components/ui';
+import { KeywordsFields, EMPTY_DRAFT, toKeywords, type KeywordsDraft } from './KeywordsFields';
 import { EmptyLantern, Embers } from '@/components/brand';
 import { PipelineView, advance, freshPipeline, formatSpan, isL2Trouble, type Pipeline } from '@/components/ScanPipeline';
 
@@ -87,9 +88,11 @@ function useCountUp(target: number, ms = 900): number {
 
 // The landing: the match count set large in the display face, the funnel that
 // produced it in one quiet line beneath, and the obvious next step.
-function ResultSummary({ run, onView }: { run: Run; onView: () => void }) {
-  const matches = useCountUp(run.jobs_l2_pass);
-  const none = run.jobs_l2_pass === 0;
+// `local`: AI is off, so the matches are the jobs that passed the filters, ranked on this machine.
+function ResultSummary({ run, onView, local }: { run: Run; onView: () => void; local?: boolean }) {
+  const count = local ? run.jobs_l1_pass : run.jobs_l2_pass;
+  const matches = useCountUp(count);
+  const none = count === 0;
   return (
     <div style={{ marginTop: 'var(--space-xl)', animation: 'rise 500ms cubic-bezier(0.22,1,0.36,1) both' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
@@ -97,13 +100,13 @@ function ResultSummary({ run, onView }: { run: Run; onView: () => void }) {
           {matches.toLocaleString()}
         </span>
         <span style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontSize: '22px', color: 'var(--text)' }}>
-          {run.jobs_l2_pass === 1 ? 'match' : 'matches'}
+          {count === 1 ? 'match' : 'matches'}
         </span>
       </div>
       <p className="tnum" style={{ margin: '10px 0 0', fontSize: '13.5px', color: 'var(--text-muted)' }}>
         from {n(run.jobs_found)} jobs across {n(run.sources_total)} boards
-        <span style={{ color: 'var(--text-faint)' }}> · {n(run.jobs_new)} new · {n(run.jobs_l1_pass)} passed filters · {duration(run)}</span>
-        {(run.l2_pending ?? 0) > 0 && (
+        <span style={{ color: 'var(--text-faint)' }}> · {n(run.jobs_new)} new{local ? '' : ` · ${n(run.jobs_l1_pass)} passed filters`} · {duration(run)}</span>
+        {!local && (run.l2_pending ?? 0) > 0 && (
           <span style={{ color: 'var(--text-faint)' }} title="Search the same query again to grade the next batch"> · {n(run.l2_pending!)} not yet graded</span>
         )}
       </p>
@@ -128,16 +131,19 @@ function timeAgo(ts: number): string {
 // The distillation trail: the run's own numbers narrowing toward the match
 // count, brightening as they go (found → L1 survivors → matches). Typographic,
 // so it stays honest at any magnitude — no shape to mislead.
-function DistillTrail({ run }: { run: Run }) {
+// `local`: AI is off, so matches are the filter survivors and the trail has one step.
+function DistillTrail({ run, local }: { run: Run; local?: boolean }) {
   const arrow = <span aria-hidden style={{ fontSize: '11px', color: 'var(--text-faint)', opacity: 0.7 }}>→</span>;
-  const matches = run.jobs_l2_pass;
+  const matches = local ? run.jobs_l1_pass : run.jobs_l2_pass;
   return (
     <div className="tnum" style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'flex-end', gap: 7, whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)' }}>
       <span className="run-trail-stages" style={{ display: 'inline-flex', alignItems: 'baseline', gap: 7 }}>
         <span style={{ fontSize: '12px', color: 'var(--text-faint)' }}>{run.jobs_found.toLocaleString()}</span>
         {arrow}
-        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{run.jobs_l1_pass.toLocaleString()}</span>
-        {arrow}
+        {!local && <>
+          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{run.jobs_l1_pass.toLocaleString()}</span>
+          {arrow}
+        </>}
       </span>
       <span style={{ fontSize: '17px', lineHeight: 1.15, color: matches > 0 ? 'var(--accent-text)' : 'var(--text-faint)' }}>
         {run.finished_at ? matches.toLocaleString() : '…'}
@@ -169,8 +175,8 @@ function runTooltip(run: Run, isLatest: boolean): string {
   return `${bits.join(' · ')} — ${action}`;
 }
 
-function RecentRuns({ runs, onView, onOpenLatest, onRefillQuery }: {
-  runs: Run[]; onView: () => void; onOpenLatest: (id: number) => void; onRefillQuery: (query: string) => void;
+function RecentRuns({ runs, onView, onOpenLatest, onRefillQuery, local }: {
+  runs: Run[]; onView: () => void; onOpenLatest: (id: number) => void; onRefillQuery: (query: string) => void; local?: boolean;
 }) {
   if (runs.length === 0) return null;
   const latestId = runs[0]?.id;
@@ -206,7 +212,7 @@ function RecentRuns({ runs, onView, onOpenLatest, onRefillQuery }: {
                   )}
                 </div>
               </div>
-              <DistillTrail run={run} />
+              <DistillTrail run={run} local={local} />
             </div>
           );
         })}
@@ -323,10 +329,22 @@ const PLACEHOLDERS = [
   'Flutter developer, Berlin or remote EU, €70k+',
   'ML engineer, remote, $150k+, no crypto',
 ];
+const KEYWORD_PLACEHOLDERS = [
+  'product engineer, founding engineer',
+  'backend engineer, platform engineer',
+  'flutter developer, mobile engineer',
+];
+// Recent-run queries a Keywords search stored (core/keywords.ts keywordsSummary).
+const isKeywordsSummary = (q: string) => q.startsWith('Keywords: ');
 
 export default function SearchPage() {
   const navigate = useNavigate();
   const [keyword, setKeyword] = useState('');
+  // null until /settings/ai-mode answers. With AI off only the Keywords form exists.
+  const [aiOn, setAiOn] = useState<boolean | null>(null);
+  const [mode, setMode] = useState<'describe' | 'keywords'>('describe');
+  const [draft, setDraft] = useState<KeywordsDraft>(EMPTY_DRAFT);
+  const keywordsMode = mode === 'keywords' || aiOn === false;
   const [phIdx, setPhIdx] = useState(0);
   const [focused, setFocused] = useState(false);
   const [igniteAt, setIgniteAt] = useState(0);
@@ -431,6 +449,7 @@ export default function SearchPage() {
     if (scanning) return;
     const query = (override ?? keyword).trim();
     if (!query) return;
+    const search = keywordsMode && override === undefined ? { keywords: toKeywords(query, draft) } : query;
     setShowRecent(false);
     setIgniteAt(Date.now());
     setScanning(true);
@@ -444,7 +463,7 @@ export default function SearchPage() {
     // Stay in the scanning state until the 202 comes back with the run id —
     // there's no run row to poll or reconnect to before then.
     try {
-      const res = await api.runs.startScan(query);
+      const res = await api.runs.startScan(search);
       setInterpreted(res.criteria);
       setActiveRunId(res.runId);
       // The run's 'start' event can fire before this page subscribes; the row
@@ -472,15 +491,21 @@ export default function SearchPage() {
     handleScan(q);
   }, [location.key]);
 
+  useEffect(() => {
+    api.aiMode.get().then(r => setAiOn(r.enabled)).catch(() => setAiOn(true));
+  }, []);
+
   // Cycle the example query while the input is empty (interval matches the
   // ph-cycle keyframe duration so each example fades out before swapping).
   useEffect(() => {
     if (keyword) return;
-    const iv = setInterval(() => setPhIdx(i => (i + 1) % PLACEHOLDERS.length), 4200);
+    const iv = setInterval(() => setPhIdx(i => i + 1), 4200);
     return () => clearInterval(iv);
   }, [keyword]);
 
-  const suggestions = recent
+  const placeholders = keywordsMode ? KEYWORD_PLACEHOLDERS : PLACEHOLDERS;
+  // A stored Keywords summary is not a sentence nl-filter should re-read, so it is not offered.
+  const suggestions = (keywordsMode ? [] : recent.filter(q => !isKeywordsSummary(q)))
     .filter(q => q.toLowerCase() !== keyword.trim().toLowerCase())
     .filter(q => keyword.trim() === '' || q.toLowerCase().includes(keyword.trim().toLowerCase()))
     .slice(0, 5);
@@ -524,9 +549,20 @@ export default function SearchPage() {
           What <em style={{ fontStyle: 'italic', color: 'var(--accent-2)', fontWeight: 480 }}>role</em> are you<br />looking for?
         </h1>
         <p style={{ margin: 0, fontSize: '16.5px', color: 'var(--text-muted)', maxWidth: '50ch', lineHeight: 1.55, fontFamily: 'var(--font-ui)', animation: 'rise 600ms cubic-bezier(0.22,1,0.36,1) 90ms both' }}>
-          Describe it in plain English. Lantern searches 460+ company boards and
-          live aggregators, then filters and scores the matches.
+          {keywordsMode
+            ? 'Type role keywords, separated by commas. Lantern searches 460+ company boards and live aggregators, then filters and ranks the matches on this machine.'
+            : 'Describe it in plain English. Lantern searches 460+ company boards and live aggregators, then filters and scores the matches.'}
         </p>
+        {aiOn && (
+          <div style={{ marginTop: 'var(--space-lg)', animation: 'rise 600ms cubic-bezier(0.22,1,0.36,1) 120ms both' }}>
+            <Segmented
+              label="How to search"
+              value={mode}
+              onChange={setMode}
+              items={[{ value: 'describe', label: 'Describe' }, { value: 'keywords', label: 'Keywords' }]}
+            />
+          </div>
+        )}
       </header>
 
       <div className="hero-bar" style={{ position: 'relative', display: 'flex', gap: 'var(--space-sm)', alignItems: 'stretch', animation: 'rise 500ms cubic-bezier(0.22,1,0.36,1) 160ms both' }}>
@@ -537,7 +573,7 @@ export default function SearchPage() {
         <div className="hero-wrap" style={{ position: 'relative', flex: 1, minWidth: 0 }}>
           <input
             ref={inputRef}
-            aria-label="Describe the role you want"
+            aria-label={keywordsMode ? 'Role keywords, separated by commas' : 'Describe the role you want'}
             role="combobox"
             aria-expanded={showRecent && suggestions.length > 0}
             aria-controls="recent-searches"
@@ -574,7 +610,7 @@ export default function SearchPage() {
           {!keyword && !scanning && (
             <span aria-hidden style={{ position: 'absolute', inset: 1, zIndex: 2, display: 'flex', alignItems: 'center', padding: '0 22px', pointerEvents: 'none', overflow: 'hidden' }}>
               <span key={phIdx} className="ph-cycle" style={{ color: 'var(--text-faint)', fontSize: '19px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {PLACEHOLDERS[phIdx]}
+                {placeholders[phIdx % placeholders.length]}
               </span>
             </span>
           )}
@@ -671,16 +707,20 @@ export default function SearchPage() {
           .hero-enter { animation: fadeIn 160ms ease both; }
         `}</style>
       </div>
-      <p style={{ margin: 'var(--space-sm) 0 0', fontSize: '12.5px', color: 'var(--text-faint)' }}>
-        Plain English works — Lantern reads the role, location, salary, and exclusions from your search.
-      </p>
+      {keywordsMode ? (
+        <KeywordsFields draft={draft} onChange={setDraft} disabled={scanning} />
+      ) : (
+        <p style={{ margin: 'var(--space-sm) 0 0', fontSize: '12.5px', color: 'var(--text-faint)' }}>
+          Plain English works — Lantern reads the role, location, salary, and exclusions from your search.
+        </p>
+      )}
 
       {interpreted && <InterpretedChips c={interpreted} />}
 
       {/* Live stages while scanning; they stay up (all checked) after a run
           finishes in this session so the result reads as the end of the story. */}
       {(scanning || (lastResult && log.length > 0)) && (
-        <PipelineView p={scanning || pipeline.failed ? pipeline : { ...pipeline, phase: 'done' }} startedAt={scanStartedAt} />
+        <PipelineView p={scanning || pipeline.failed ? pipeline : { ...pipeline, phase: 'done' }} startedAt={scanStartedAt} local={aiOn === false} />
       )}
 
       {scanning && reconnecting && (
@@ -698,7 +738,12 @@ export default function SearchPage() {
       {lastResult && !scanning && (
         <ResultSummary
           run={lastResult}
-          onView={() => navigate(lastResult.jobs_l2_pass > 0 ? '/jobs?fit=1&run=latest' : '/jobs?run=latest', { viewTransition: true })}
+          local={aiOn === false}
+          onView={() => navigate(
+            aiOn === false ? (lastResult.jobs_l1_pass > 0 ? '/jobs?l1=1&run=latest' : '/jobs?run=latest')
+              : lastResult.jobs_l2_pass > 0 ? '/jobs?fit=1&run=latest' : '/jobs?run=latest',
+            { viewTransition: true },
+          )}
         />
       )}
 
@@ -731,9 +776,15 @@ export default function SearchPage() {
       ) : (
         <RecentRuns
           runs={runs}
-          onView={() => navigate('/jobs?fit=1')}
-          onOpenLatest={id => navigate(`/jobs?run=${id}&fit=1`)}
-          onRefillQuery={q => { setKeyword(q); inputRef.current?.focus(); }}
+          local={aiOn === false}
+          onView={() => navigate(aiOn === false ? '/jobs?l1=1' : '/jobs?fit=1')}
+          onOpenLatest={id => navigate(`/jobs?run=${id}&${aiOn === false ? 'l1' : 'fit'}=1`)}
+          onRefillQuery={q => {
+            // A Keywords summary refills only its roles (its first part); the other fields are not parsed back.
+            if (isKeywordsSummary(q)) { setMode('keywords'); setKeyword(q.slice('Keywords: '.length).split(' · ')[0]); }
+            else { if (aiOn) setMode('describe'); setKeyword(q); }
+            inputRef.current?.focus();
+          }}
         />
       )}
 
